@@ -53,7 +53,7 @@ object ApkAssetSelector {
         if (apkAssets.isEmpty()) {
             val reason = if (unsupportedFormats.isNotEmpty()) {
                 val names = unsupportedFormats.joinToString(", ") { it.displayName }
-                "Найдены только неподдерживаемые форматы ($names). APK HUB v1 поддерживает только стандартные .apk."
+                "Найдены только неподдерживаемые форматы ($names). Release Center поддерживает только стандартные .apk."
             } else {
                 "В релизе не найдено файлов .apk."
             }

@@ -1,0 +1,156 @@
+name: Signed APK candidate
+
+# Owner-initiated only, never on PRs. Signing secrets belong exclusively to
+# the release-signing environment, restricted in GitHub to the main branch.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phantom-center-signed-apk
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Ensure Android SDK 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+      - name: Test and assemble unsigned release
+        run: gradle --no-daemon testDebugUnitTest assembleRelease
+      - name: Preserve unsigned candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f app/build/outputs/apk/release/app-release-unsigned.apk
+          mkdir unsigned
+          cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned/phantom-center-unsigned.apk
+          cd unsigned
+          sha256sum phantom-center-unsigned.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-candidate-${{ github.run_id }}
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-signing
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned-candidate-${{ github.run_id }}
+          path: unsigned
+      - name: Verify unsigned artifact
+        working-directory: unsigned
+        run: sha256sum --strict -c SHA256SUMS.txt
+      - name: Ensure Android build tools 35
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install 'build-tools;35.0.0'
+      - name: Sign and verify permanent release identity
+        shell: bash
+        env:
+          PC_KEYSTORE_B64: ${{ secrets.PHANTOM_CENTER_KEYSTORE_B64 }}
+          PC_STORE_PASSWORD: ${{ secrets.PHANTOM_CENTER_STORE_PASSWORD }}
+          PC_KEY_ALIAS: ${{ secrets.PHANTOM_CENTER_KEY_ALIAS }}
+          PC_KEY_PASSWORD: ${{ secrets.PHANTOM_CENTER_KEY_PASSWORD }}
+          PC_CERT_SHA256: ${{ vars.PHANTOM_CENTER_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          # Fail closed: no generated key, debug fallback, or secret output.
+          for name in PC_KEYSTORE_B64 PC_STORE_PASSWORD PC_KEY_ALIAS PC_KEY_PASSWORD PC_CERT_SHA256; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Release signing configuration is incomplete ($name)"
+              exit 1
+            fi
+          done
+          expected="$(printf '%s' "$PC_CERT_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          TOOLS="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}/build-tools/35.0.0"
+          test -x "$TOOLS/apksigner"
+          test -x "$TOOLS/zipalign"
+          test -x "$TOOLS/aapt2"
+          umask 077
+          work="$(mktemp -d "${RUNNER_TEMP}/phantom-center-signing.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s' "$PC_KEYSTORE_B64" | base64 --decode > "$work/release.keystore"
+          unset PC_KEYSTORE_B64
+          test -s "$work/release.keystore"
+          # Confirm the keystore entry matches the pinned owner certificate.
+          keytool -exportcert -keystore "$work/release.keystore" -alias "$PC_KEY_ALIAS" \
+            -storepass:env PC_STORE_PASSWORD -file "$work/owner.der" >/dev/null
+          actual="$(sha256sum "$work/owner.der" | cut -d' ' -f1)"
+          [[ "$actual" == "$expected" ]] || { echo "::error::Signing certificate mismatch"; exit 1; }
+          mkdir signed
+          "$TOOLS/zipalign" -P 16 -f 4 unsigned/phantom-center-unsigned.apk "$work/aligned.apk"
+          "$TOOLS/apksigner" sign --ks "$work/release.keystore" --ks-key-alias "$PC_KEY_ALIAS" \
+            --ks-pass env:PC_STORE_PASSWORD --key-pass env:PC_KEY_PASSWORD \
+            --out signed/phantom-center.apk "$work/aligned.apk"
+          unset PC_STORE_PASSWORD PC_KEY_PASSWORD PC_KEY_ALIAS
+          "$TOOLS/zipalign" -c -P 16 4 signed/phantom-center.apk
+          "$TOOLS/apksigner" verify --verbose --print-certs signed/phantom-center.apk > "$work/signature.txt"
+          mapfile -t signers < <(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-fA-F]+)$/\1/p' "$work/signature.txt")
+          [[ "${#signers[@]}" -eq 1 && "${signers[0],,}" == "$expected" ]] || { echo "::error::Unexpected APK signer"; exit 1; }
+          "$TOOLS/aapt2" dump badging signed/phantom-center.apk > "$work/badging.txt"
+          python3 - "$work/badging.txt" "$expected" <<'PY'
+          import json, pathlib, re, sys, os
+          badging = pathlib.Path(sys.argv[1]).read_text()
+          match = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'", badging, re.M)
+          assert match and match.group(1) == "com.apkhub.app", "Unexpected package identity"
+          assert not match.group(3).endswith("-debug") and "application-debuggable" not in badging, "Not a release APK"
+          assert int(match.group(2)) > 0
+          pathlib.Path("signed/identity.json").write_text(json.dumps({
+              "packageName": match.group(1),
+              "versionCode": int(match.group(2)),
+              "versionName": match.group(3),
+              "certificateSha256": sys.argv[2],
+              "sourceSha": os.environ["GITHUB_SHA"],
+              "runId": os.environ["GITHUB_RUN_ID"],
+          }, indent=2) + "\n")
+          PY
+          printf '%s\n' "$expected" > signed/certificate-sha256.txt
+          cd signed
+          sha256sum phantom-center.apk > SHA256SUMS.txt
+      - name: Upload verified nondebug candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phantom-center-signed-${{ github.run_id }}
+          path: |
+            signed/phantom-center.apk
+            signed/identity.json
+            signed/SHA256SUMS.txt
+            signed/certificate-sha256.txt
+          if-no-files-found: error
+          retention-days: 30

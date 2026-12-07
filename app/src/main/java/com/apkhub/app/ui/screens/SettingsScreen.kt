@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Download
@@ -38,7 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.apkhub.app.data.repository.RepoPreview
 import com.apkhub.app.domain.model.AppThemeMode
 import com.apkhub.app.domain.model.RateLimitInfo
 import com.apkhub.app.domain.model.ReleaseChannel
@@ -71,10 +75,22 @@ fun SettingsScreen(
     onImportBackup: () -> Unit,
     onClearApkCache: () -> Unit,
     onOpenInstallPermission: () -> Unit,
-    onRequestNotificationPermission: () -> Unit
+    onRequestNotificationPermission: () -> Unit,
+    onNotifyBuildCompleteChange: (Boolean) -> Unit,
+    onNotifyBuildErrorChange: (Boolean) -> Unit,
+    onNotifyNewVersionChange: (Boolean) -> Unit,
+    onNotifyBuildProgressChange: (Boolean) -> Unit,
+    discoveryOwner: String,
+    isDiscovering: Boolean,
+    discoveredApps: List<RepoPreview>,
+    addingDiscoveredKeys: Set<String>,
+    onAddDiscovered: (RepoPreview) -> Unit,
+    onSaveDiscoveryOwner: (String) -> Unit,
+    onDiscover: (String) -> Unit
 ) {
     var tokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
     var selfRepoInput by remember(settings.selfUpdateRepo) { mutableStateOf(settings.selfUpdateRepo) }
+    var discoveryInput by remember(discoveryOwner) { mutableStateOf(discoveryOwner) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -126,7 +142,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
-                    text = "Применяется при добавлении новых репозиториев и проверке обновлений APK HUB.",
+                    text = "Применяется при добавлении новых репозиториев и проверке обновлений Phantom Center.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -180,6 +196,127 @@ fun SettingsScreen(
                     Switch(
                         checked = settings.wifiOnlyUpdates,
                         onCheckedChange = onWifiOnlyChange
+                    )
+                }
+            }
+        }
+
+        // Notifications (no spam)
+        item {
+            HubCard {
+                Text(text = "Уведомления", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Только значимые события: завершение сборки, ошибки и новые версии.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                SettingsSwitchRow(
+                    title = "Завершение сборки",
+                    subtitle = "Успешные запуски GitHub Actions",
+                    checked = settings.notifyBuildComplete,
+                    onCheckedChange = onNotifyBuildCompleteChange
+                )
+                SettingsSwitchRow(
+                    title = "Ошибки сборок и тестов",
+                    subtitle = "Падения и неуспешные запуски",
+                    checked = settings.notifyBuildError,
+                    onCheckedChange = onNotifyBuildErrorChange
+                )
+                SettingsSwitchRow(
+                    title = "Новые доступные версии",
+                    subtitle = "Новый стабильный релиз или OTA",
+                    checked = settings.notifyNewVersion,
+                    onCheckedChange = onNotifyNewVersionChange
+                )
+                SettingsSwitchRow(
+                    title = "Прогресс сборки по этапам",
+                    subtitle = "Может быть частым — по умолчанию выключено",
+                    checked = settings.notifyBuildProgress,
+                    onCheckedChange = onNotifyBuildProgressChange
+                )
+            }
+        }
+
+        // Auto-discovery of Android repositories
+        item {
+            HubCard {
+                Text(text = "Автообнаружение проектов", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Найти ваши Android-репозитории на GitHub и добавить нужные.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = discoveryInput,
+                    onValueChange = { discoveryInput = it },
+                    enabled = !isDiscovering,
+                    label = { Text("Имя пользователя или организации GitHub") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onSaveDiscoveryOwner(discoveryInput.trim()); onDiscover(discoveryInput.trim()) },
+                        enabled = discoveryInput.isNotBlank() && !isDiscovering
+                    ) {
+                        if (isDiscovering) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text("Найти репозитории")
+                    }
+                }
+                if (discoveredApps.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Найдено: ${discoveredApps.size}", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        items(discoveredApps, key = { "discovered-${it.owner}/${it.repo}" }) { repo ->
+            val adding = "${repo.owner}/${repo.repo}".lowercase() in addingDiscoveredKeys
+            HubCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = repo.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${repo.owner}/${repo.repo}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { onAddDiscovered(repo) },
+                        enabled = !adding && !isDiscovering
+                    ) {
+                        if (adding) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Добавить")
+                        }
+                    }
+                }
+                if (repo.description.isNotBlank()) {
+                    Text(
+                        text = repo.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -384,11 +521,11 @@ fun SettingsScreen(
             }
         }
 
-        // Self-Update APK HUB
+        // Self-Update Phantom Center
         item {
             HubCard {
                 Text(
-                    text = "Обновление APK HUB",
+                    text = "Обновление Phantom Center",
                     style = MaterialTheme.typography.titleMedium
                 )
                 Text(
@@ -400,7 +537,7 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = selfRepoInput,
                     onValueChange = { selfRepoInput = it },
-                    label = { Text("GitHub-репозиторий APK HUB (owner/repo)") },
+                    label = { Text("GitHub-репозиторий Release Center (owner/repo)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -447,5 +584,29 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

@@ -2,6 +2,11 @@ package com.apkhub.app.data.remote
 
 import com.apkhub.app.domain.logic.ReleaseChannelClassifier
 import com.apkhub.app.domain.model.RateLimitInfo
+import com.apkhub.app.domain.model.WorkflowConclusion
+import com.apkhub.app.domain.model.WorkflowJobInfo
+import com.apkhub.app.domain.model.WorkflowRunInfo
+import com.apkhub.app.domain.model.WorkflowStatus
+import com.apkhub.app.domain.model.WorkflowStepInfo
 import com.apkhub.app.domain.model.ReleaseAsset
 import com.apkhub.app.domain.model.ReleaseInfo
 import kotlinx.coroutines.Dispatchers
@@ -117,26 +122,129 @@ class GitHubApiClient(
         downloadUrl: String,
         token: String? = null,
         maxBytes: Int = 64 * 1024
-    ): String? = withContext(Dispatchers.IO) {
-        val builder = Request.Builder()
-            .url(downloadUrl)
-            .header("User-Agent", userAgent)
-        if (!token.isNullOrBlank()) {
-            builder.header("Authorization", "Bearer $token")
+    ): String? = fetchTextAssetResult(downloadUrl, token, maxBytes).getOrNull()
+
+    suspend fun fetchTextAssetResult(
+        downloadUrl: String,
+        token: String? = null,
+        maxBytes: Int = 64 * 1024
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val url = GitHubAssetAccess.secureUrl(downloadUrl)
+            ?: return@withContext Result.failure(
+                IllegalArgumentException("Укажите корректную HTTPS-ссылку на файл.")
+            )
+        if (maxBytes <= 0) {
+            return@withContext Result.failure(IllegalArgumentException("Некорректный лимит размера файла."))
         }
+
         try {
-            httpClient.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
-                val body = response.body ?: return@withContext null
-                val source = body.source()
-                source.request(maxBytes.toLong())
-                val bytes = source.buffer.clone().readByteArray(
-                    minOf(source.buffer.size, maxBytes.toLong())
-                )
-                bytes.toString(Charsets.UTF_8)
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+            GitHubAssetAccess.tokenFor(url, token)?.let {
+                builder.header("Authorization", "Bearer $it")
             }
-        } catch (_: Exception) {
-            null
+            // OkHttp removes Authorization on cross-origin redirects; do not
+            // follow a redirect that changes the transport from HTTPS to HTTP.
+            val client = httpClient.newBuilder().followSslRedirects(false).build()
+            client.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        IOException("Не удалось загрузить файл (HTTP ${response.code}).")
+                    )
+                }
+                val body = response.body ?: return@withContext Result.failure(
+                    IOException("Сервер вернул пустой ответ.")
+                )
+                val source = body.source()
+                if (body.contentLength() > maxBytes || source.request(maxBytes.toLong() + 1)) {
+                    return@withContext Result.failure(
+                        IOException("Размер файла превышает допустимый предел.")
+                    )
+                }
+                Result.success(source.readUtf8())
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: SocketTimeoutException) {
+            Result.failure(IOException("Превышено время ожидания ответа сервера."))
+        } catch (_: IOException) {
+            Result.failure(IOException("Ошибка сети при загрузке файла. Проверьте соединение."))
+        } catch (_: IllegalArgumentException) {
+            Result.failure(IllegalArgumentException("Некорректные параметры загрузки файла."))
+        }
+    }
+
+    suspend fun fetchWorkflowRuns(
+        owner: String,
+        repo: String,
+        token: String? = null,
+        perPage: Int = 15
+    ): GitHubResult<List<WorkflowRunInfo>> = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trimEnd('/')}/repos/$owner/$repo/actions/runs?per_page=$perPage"
+        executeGet(url = url, token = token, etag = null) { body ->
+            val dto = json.decodeFromString<GitHubWorkflowRunsDto>(body)
+            dto.workflowRuns.map { run ->
+                WorkflowRunInfo(
+                    id = run.id,
+                    name = run.displayTitle?.takeIf { it.isNotBlank() } ?: run.name.orEmpty(),
+                    workflowName = run.name.orEmpty(),
+                    headBranch = run.headBranch.orEmpty(),
+                    event = run.event.orEmpty(),
+                    status = WorkflowStatus.from(run.status),
+                    conclusion = WorkflowConclusion.from(run.conclusion),
+                    runNumber = run.runNumber,
+                    htmlUrl = run.htmlUrl,
+                    createdAt = run.createdAt.orEmpty(),
+                    updatedAt = run.updatedAt.orEmpty(),
+                    headSha = run.headSha,
+                    commitMessage = run.headCommit?.message?.lineSequence()?.firstOrNull()
+                )
+            }
+        }
+    }
+
+    suspend fun fetchJobsForRun(
+        owner: String,
+        repo: String,
+        runId: Long,
+        token: String? = null
+    ): GitHubResult<List<WorkflowJobInfo>> = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trimEnd('/')}/repos/$owner/$repo/actions/runs/$runId/jobs"
+        executeGet(url = url, token = token, etag = null) { body ->
+            val dto = json.decodeFromString<GitHubJobsDto>(body)
+            dto.jobs.map { job ->
+                WorkflowJobInfo(
+                    id = job.id,
+                    name = job.name,
+                    status = WorkflowStatus.from(job.status),
+                    conclusion = WorkflowConclusion.from(job.conclusion),
+                    startedAt = job.startedAt,
+                    completedAt = job.completedAt,
+                    htmlUrl = job.htmlUrl,
+                    steps = job.steps
+                        .sortedBy { it.number }
+                        .map { step ->
+                            WorkflowStepInfo(
+                                name = step.name,
+                                status = WorkflowStatus.from(step.status),
+                                conclusion = WorkflowConclusion.from(step.conclusion),
+                                number = step.number
+                            )
+                        }
+                )
+            }
+        }
+    }
+
+    suspend fun fetchOwnerRepos(
+        owner: String,
+        token: String? = null,
+        perPage: Int = 100
+    ): GitHubResult<List<GitHubUserRepoDto>> = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trimEnd('/')}/users/$owner/repos?per_page=$perPage&sort=pushed&type=owner"
+        executeGet(url = url, token = token, etag = null) { body ->
+            json.decodeFromString<List<GitHubUserRepoDto>>(body)
         }
     }
 

@@ -14,10 +14,10 @@ android {
         applicationId = "com.apkhub.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10000
-        versionName = "1.0.0"
+        versionCode = 10101
+        versionName = "1.1.1"
 
-        // Configure your GitHub repository ("owner/repo") for APK HUB self-updates.
+        // Configure your GitHub repository ("owner/repo") for Phantom Center self-updates.
         buildConfigField("String", "SELF_UPDATE_REPO", "\"georg1995105-hash/ApkHub\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

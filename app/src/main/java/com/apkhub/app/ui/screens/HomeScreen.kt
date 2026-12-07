@@ -80,7 +80,7 @@ fun HomeScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "APK HUB",
+                    text = "Phantom Center",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -114,7 +114,7 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Доступно обновление APK HUB",
+                                text = "Доступно обновление Phantom Center",
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Spacer(modifier = Modifier.height(2.dp))
@@ -257,7 +257,7 @@ fun HomeScreen(
                     icon = Icons.Rounded.CheckCircle,
                     title = if (apps.isEmpty()) "Начните с добавления репозитория" else "Обновлений нет",
                     message = if (apps.isEmpty()) {
-                        "Добавьте любой публичный GitHub-репозиторий с Android APK — APK HUB подберёт совместимую сборку."
+                        "Добавьте любой публичный GitHub-репозиторий с Android APK — Release Center подберёт совместимую сборку."
                     } else {
                         "Все отслеживаемые приложения соответствуют последним релизам выбранных каналов."
                     },

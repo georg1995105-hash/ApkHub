@@ -28,7 +28,9 @@ data class BackupAppItem(
     val repo: String,
     val displayName: String,
     val packageName: String? = null,
-    val channel: String = ReleaseChannel.STABLE.name
+    val channel: String = ReleaseChannel.STABLE.name,
+    val otaManifestUrl: String? = null,
+    val hidden: Boolean = false
 )
 
 @Serializable
@@ -38,7 +40,12 @@ data class BackupSettingsItem(
     val wifiOnlyUpdates: Boolean = true,
     val themeMode: String = AppThemeMode.GRAPHITE.name,
     val selfUpdateRepo: String? = null,
-    val autoDeleteApkAfterInstall: Boolean = true
+    val autoDeleteApkAfterInstall: Boolean = true,
+    val notifyBuildComplete: Boolean? = null,
+    val notifyBuildError: Boolean? = null,
+    val notifyNewVersion: Boolean? = null,
+    val notifyBuildProgress: Boolean? = null,
+    val discoveryOwner: String? = null
 )
 
 data class ImportSummary(
@@ -64,7 +71,9 @@ class BackupManager(
                 repo = entity.repo,
                 displayName = entity.displayName,
                 packageName = entity.packageName,
-                channel = entity.channel
+                channel = entity.channel,
+                otaManifestUrl = entity.otaManifestUrl,
+                hidden = entity.hidden
             )
         }
         val settings = settingsDataStore.getSettingsSnapshot()
@@ -78,7 +87,12 @@ class BackupManager(
                 wifiOnlyUpdates = settings.wifiOnlyUpdates,
                 themeMode = settings.themeMode.name,
                 selfUpdateRepo = settings.selfUpdateRepo,
-                autoDeleteApkAfterInstall = settings.autoDeleteApkAfterInstall
+                autoDeleteApkAfterInstall = settings.autoDeleteApkAfterInstall,
+                notifyBuildComplete = settings.notifyBuildComplete,
+                notifyBuildError = settings.notifyBuildError,
+                notifyNewVersion = settings.notifyNewVersion,
+                notifyBuildProgress = settings.notifyBuildProgress,
+                discoveryOwner = settings.discoveryOwner
             )
         )
         return json.encodeToString(payload)
@@ -96,7 +110,7 @@ class BackupManager(
             }
         } catch (e: Exception) {
             Result.failure(
-                IllegalArgumentException("Файл повреждён или не является экспортом APK HUB: ${e.message}")
+                IllegalArgumentException("Файл повреждён или не является экспортом Phantom Center: ${e.message}")
             )
         }
     }
@@ -119,7 +133,9 @@ class BackupManager(
                         repo = item.repo.trim(),
                         displayName = item.displayName.ifBlank { item.repo.trim() },
                         packageName = item.packageName?.takeIf { it.isNotBlank() },
-                        channel = channel.name
+                        channel = channel.name,
+                        otaManifestUrl = item.otaManifestUrl?.trim()?.takeIf { it.isNotBlank() },
+                        hidden = item.hidden
                     )
                 )
                 added++
@@ -135,7 +151,12 @@ class BackupManager(
                 wifiOnlyUpdates = s.wifiOnlyUpdates,
                 themeMode = AppThemeMode.fromNameOrDefault(s.themeMode),
                 selfUpdateRepo = s.selfUpdateRepo,
-                autoDeleteApkAfterInstall = s.autoDeleteApkAfterInstall
+                autoDeleteApkAfterInstall = s.autoDeleteApkAfterInstall,
+                notifyBuildComplete = s.notifyBuildComplete,
+                notifyBuildError = s.notifyBuildError,
+                notifyNewVersion = s.notifyNewVersion,
+                notifyBuildProgress = s.notifyBuildProgress,
+                discoveryOwner = s.discoveryOwner
             )
             settingsApplied = true
         }

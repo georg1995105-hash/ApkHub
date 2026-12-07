@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.apkhub.app.domain.logic.ApkAssetSelector
+import com.apkhub.app.domain.logic.AppReleaseSelector
 import com.apkhub.app.domain.model.DeviceProfile
 import com.apkhub.app.domain.model.ReleaseAsset
 import com.apkhub.app.domain.model.ReleaseChannel
@@ -67,14 +68,26 @@ fun AppDetailSheet(
     onChangeChannel: (ReleaseChannel) -> Unit,
     onBindPackageName: (String) -> Unit,
     onDownloadAsset: (ReleaseInfo, ReleaseAsset) -> Unit,
-    onRemoveApp: () -> Unit
+    onRemoveApp: () -> Unit,
+    versionSnapshot: com.apkhub.app.domain.model.VersionSourceSnapshot,
+    workflowRuns: List<com.apkhub.app.domain.model.WorkflowRunInfo>,
+    workflowJobs: Map<Long, List<com.apkhub.app.domain.model.WorkflowJobInfo>>,
+    loadingWorkflows: Boolean,
+    onLoadWorkflows: () -> Unit,
+    onLoadWorkflowJobs: (Long) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onSetOtaUrl: (String) -> Unit,
+    onHideApp: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var packageNameInput by remember(app.packageName) { mutableStateOf(app.packageName.orEmpty()) }
+    var otaUrlInput by remember(app.id, app.otaManifestUrl) {
+        mutableStateOf(app.otaManifestUrl.orEmpty())
+    }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val channelReleases = remember(releases, app.channel) {
-        releases.filter { app.channel.includes(it.channel) }
+        AppReleaseSelector.forChannel(releases, app.channel)
     }
     var selectedReleaseId by remember(channelReleases) {
         mutableStateOf(channelReleases.firstOrNull()?.id)
@@ -84,6 +97,10 @@ fun AppDetailSheet(
 
     val selection = remember(currentRelease, deviceProfile) {
         currentRelease?.let { ApkAssetSelector.selectBestApk(it.assets, deviceProfile) }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(app.id) {
+        onLoadWorkflows()
     }
 
     ModalBottomSheet(
@@ -139,32 +156,17 @@ fun AppDetailSheet(
                 )
             }
 
-            // Versions & quick action buttons
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Установлено: ${app.installedVersionName ?: "не установлено"}" +
-                            (app.installedVersionCode?.let { " (code $it)" } ?: ""),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        text = "Последний релиз (${app.channel.label}): ${app.latestTag ?: "—"} (${Formatters.formatIsoDate(app.latestPublishedAt)})",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        text = "Проверено: ${Formatters.formatTimestamp(app.lastCheckedAt)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            // Four independent version sources with discrepancy diagnostics
+            Text(
+                text = "Источники версий",
+                style = MaterialTheme.typography.titleSmall
+            )
+            com.apkhub.app.ui.components.VersionSourceGrid(versionSnapshot)
+            Text(
+                text = "Источник истины — тег релиза, не состояние ветки main. Проверено: ${Formatters.formatTimestamp(app.lastCheckedAt)}.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -352,11 +354,81 @@ fun AppDetailSheet(
                 }
             }
 
+            HorizontalDivider()
+
+            // OTA manifest binding
+            Text(
+                text = "OTA-манифест",
+                style = MaterialTheme.typography.titleSmall
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = otaUrlInput,
+                    onValueChange = { otaUrlInput = it },
+                    placeholder = { Text("URL ota.json или метаданных релиза") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = { onSetOtaUrl(otaUrlInput.trim()) },
+                    enabled = otaUrlInput.isNotBlank()
+                ) {
+                    Text(if (otaUrlInput.trim() == app.otaManifestUrl) "Проверить" else "Привязать")
+                }
+            }
+            if (app.hasOta) {
+                Text(
+                    text = "OTA привязан: ${app.otaVersionName ?: "—"} • ${app.otaSource ?: ""} • ${Formatters.formatTimestamp(app.otaCheckedAt)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            HorizontalDivider()
+
+            // GitHub Actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = "Сборки (GitHub Actions)", style = MaterialTheme.typography.titleSmall)
+                OutlinedButton(onClick = onLoadWorkflows, enabled = !loadingWorkflows) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (loadingWorkflows) "Загрузка…" else "Обновить")
+                }
+            }
+            if (workflowRuns.isEmpty()) {
+                Text(
+                    text = if (loadingWorkflows) "Запрашиваю статусы сборок…" else "Нажмите «Обновить», чтобы загрузить последние запуски.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                workflowRuns.take(6).forEach { run ->
+                    com.apkhub.app.ui.components.WorkflowRunCard(
+                        run = run,
+                        jobs = workflowJobs[run.id].orEmpty(),
+                        onExpand = { onLoadWorkflowJobs(run.id) },
+                        onOpenLog = onOpenUrl,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
             // Delete button
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
             ) {
+                TextButton(onClick = onHideApp) {
+                    Text("Скрыть")
+                }
                 TextButton(onClick = { showDeleteConfirm = true }) {
                     Icon(
                         imageVector = Icons.Rounded.Delete,
@@ -378,7 +450,7 @@ fun AppDetailSheet(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Удалить ${app.displayName}?") },
-            text = { Text("Репозиторий будет удалён из списка APK HUB. Само установленное приложение на устройстве останется нетронутым.") },
+            text = { Text("Репозиторий будет удалён из списка Phantom Center. Само установленное приложение на устройстве останется нетронутым.") },
             confirmButton = {
                 Button(
                     onClick = {

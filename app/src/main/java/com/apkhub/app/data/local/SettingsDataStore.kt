@@ -37,6 +37,11 @@ class SettingsDataStore(private val context: Context) {
         val RATE_LIMIT_REMAINING = intPreferencesKey("rate_limit_remaining")
         val RATE_LIMIT_RESET = longPreferencesKey("rate_limit_reset")
         val LAST_GLOBAL_CHECK = longPreferencesKey("last_global_check")
+        val NOTIFY_BUILD_COMPLETE = booleanPreferencesKey("notify_build_complete")
+        val NOTIFY_BUILD_ERROR = booleanPreferencesKey("notify_build_error")
+        val NOTIFY_NEW_VERSION = booleanPreferencesKey("notify_new_version")
+        val NOTIFY_BUILD_PROGRESS = booleanPreferencesKey("notify_build_progress")
+        val DISCOVERY_OWNER = stringPreferencesKey("discovery_owner")
     }
 
     val settingsFlow: Flow<UserSettings> = context.apkHubDataStore.data.map { prefs ->
@@ -48,7 +53,12 @@ class SettingsDataStore(private val context: Context) {
             githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
             selfUpdateRepo = prefs[Keys.SELF_UPDATE_REPO]?.takeIf { it.isNotBlank() }
                 ?: BuildConfig.SELF_UPDATE_REPO,
-            autoDeleteApkAfterInstall = prefs[Keys.AUTO_DELETE_APK] ?: true
+            autoDeleteApkAfterInstall = prefs[Keys.AUTO_DELETE_APK] ?: true,
+            notifyBuildComplete = prefs[Keys.NOTIFY_BUILD_COMPLETE] ?: true,
+            notifyBuildError = prefs[Keys.NOTIFY_BUILD_ERROR] ?: true,
+            notifyNewVersion = prefs[Keys.NOTIFY_NEW_VERSION] ?: true,
+            notifyBuildProgress = prefs[Keys.NOTIFY_BUILD_PROGRESS] ?: false,
+            discoveryOwner = prefs[Keys.DISCOVERY_OWNER] ?: ""
         )
     }
 
@@ -100,6 +110,26 @@ class SettingsDataStore(private val context: Context) {
         context.apkHubDataStore.edit { it[Keys.AUTO_DELETE_APK] = enabled }
     }
 
+    suspend fun setNotifyBuildComplete(enabled: Boolean) {
+        context.apkHubDataStore.edit { it[Keys.NOTIFY_BUILD_COMPLETE] = enabled }
+    }
+
+    suspend fun setNotifyBuildError(enabled: Boolean) {
+        context.apkHubDataStore.edit { it[Keys.NOTIFY_BUILD_ERROR] = enabled }
+    }
+
+    suspend fun setNotifyNewVersion(enabled: Boolean) {
+        context.apkHubDataStore.edit { it[Keys.NOTIFY_NEW_VERSION] = enabled }
+    }
+
+    suspend fun setNotifyBuildProgress(enabled: Boolean) {
+        context.apkHubDataStore.edit { it[Keys.NOTIFY_BUILD_PROGRESS] = enabled }
+    }
+
+    suspend fun setDiscoveryOwner(owner: String) {
+        context.apkHubDataStore.edit { it[Keys.DISCOVERY_OWNER] = owner.trim() }
+    }
+
     suspend fun updateRateLimit(limit: Int, remaining: Int, resetEpochSeconds: Long) {
         context.apkHubDataStore.edit {
             it[Keys.RATE_LIMIT_TOTAL] = limit
@@ -118,7 +148,12 @@ class SettingsDataStore(private val context: Context) {
         wifiOnlyUpdates: Boolean,
         themeMode: AppThemeMode,
         selfUpdateRepo: String?,
-        autoDeleteApkAfterInstall: Boolean
+        autoDeleteApkAfterInstall: Boolean,
+        notifyBuildComplete: Boolean? = null,
+        notifyBuildError: Boolean? = null,
+        notifyNewVersion: Boolean? = null,
+        notifyBuildProgress: Boolean? = null,
+        discoveryOwner: String? = null
     ) {
         context.apkHubDataStore.edit { prefs ->
             prefs[Keys.DEFAULT_CHANNEL] = defaultChannel.name
@@ -129,6 +164,11 @@ class SettingsDataStore(private val context: Context) {
                 prefs[Keys.SELF_UPDATE_REPO] = selfUpdateRepo.trim()
             }
             prefs[Keys.AUTO_DELETE_APK] = autoDeleteApkAfterInstall
+            notifyBuildComplete?.let { prefs[Keys.NOTIFY_BUILD_COMPLETE] = it }
+            notifyBuildError?.let { prefs[Keys.NOTIFY_BUILD_ERROR] = it }
+            notifyNewVersion?.let { prefs[Keys.NOTIFY_NEW_VERSION] = it }
+            notifyBuildProgress?.let { prefs[Keys.NOTIFY_BUILD_PROGRESS] = it }
+            discoveryOwner?.let { prefs[Keys.DISCOVERY_OWNER] = it.trim() }
         }
     }
 }

@@ -171,10 +171,23 @@ data class TrackedAppUiModel(
     val hasUpdate: Boolean,
     val lastCheckedAt: Long,
     val lastError: String?,
-    val isSelfApp: Boolean
+    val isSelfApp: Boolean,
+    val hidden: Boolean = false,
+    val otaVersionName: String? = null,
+    val otaVersionCode: Long? = null,
+    val otaApkUrl: String? = null,
+    val otaSha256: String? = null,
+    val otaSizeBytes: Long = 0L,
+    val otaSource: String? = null,
+    val otaCheckedAt: Long = 0L,
+    val ruStoreVersionName: String? = null,
+    val ruStoreVersionCode: Long? = null,
+    val ruStoreCheckedAt: Long = 0L,
+    val otaManifestUrl: String? = null
 ) {
     val fullName: String get() = "$owner/$repo"
     val isInstalled: Boolean get() = !packageName.isNullOrBlank() && installedVersionName != null
+    val hasOta: Boolean get() = !otaApkUrl.isNullOrBlank() || otaVersionName != null
 }
 
 data class SelfUpdateState(
@@ -196,5 +209,10 @@ data class UserSettings(
     val themeMode: AppThemeMode = AppThemeMode.GRAPHITE,
     val githubToken: String = "",
     val selfUpdateRepo: String = "",
-    val autoDeleteApkAfterInstall: Boolean = true
+    val autoDeleteApkAfterInstall: Boolean = true,
+    val notifyBuildComplete: Boolean = true,
+    val notifyBuildError: Boolean = true,
+    val notifyNewVersion: Boolean = true,
+    val notifyBuildProgress: Boolean = false,
+    val discoveryOwner: String = ""
 )

@@ -6,6 +6,9 @@ import com.apkhub.app.data.repository.BackupSettingsItem
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupPayloadSerializationTest {
@@ -27,7 +30,9 @@ class BackupPayloadSerializationTest {
                     repo = "appA",
                     displayName = "App A",
                     packageName = "com.example.appa",
-                    channel = "BETA"
+                    channel = "BETA",
+                    otaManifestUrl = "https://example.com/ota.json",
+                    hidden = true
                 )
             ),
             settings = BackupSettingsItem(
@@ -36,7 +41,12 @@ class BackupPayloadSerializationTest {
                 wifiOnlyUpdates = true,
                 themeMode = "GRAPHITE",
                 selfUpdateRepo = "apkhub-android/apk-hub",
-                autoDeleteApkAfterInstall = true
+                autoDeleteApkAfterInstall = true,
+                notifyBuildComplete = false,
+                notifyBuildError = true,
+                notifyNewVersion = false,
+                notifyBuildProgress = true,
+                discoveryOwner = "ownerA"
             )
         )
 
@@ -49,5 +59,28 @@ class BackupPayloadSerializationTest {
         assertEquals("BETA", decoded.apps.first().channel)
         assertEquals("GRAPHITE", decoded.settings?.themeMode)
         assertEquals(24L, decoded.settings?.checkIntervalHours)
+        assertEquals("https://example.com/ota.json", decoded.apps.first().otaManifestUrl)
+        assertTrue(decoded.apps.first().hidden)
+        assertEquals(false, decoded.settings?.notifyBuildComplete)
+        assertEquals(true, decoded.settings?.notifyBuildError)
+        assertEquals(false, decoded.settings?.notifyNewVersion)
+        assertEquals(true, decoded.settings?.notifyBuildProgress)
+        assertEquals("ownerA", decoded.settings?.discoveryOwner)
+        assertFalse(encoded.contains("githubToken"))
+    }
+
+    @Test
+    fun importsExistingSchemaOneBackupsWithSafeDefaults() {
+        val decoded = json.decodeFromString<BackupPayload>("""
+            {"schemaVersion":1,"apps":[{"owner":"ownerA","repo":"appA","displayName":"App A"}],
+             "settings":{"defaultChannel":"STABLE"}}
+        """.trimIndent())
+        assertNull(decoded.apps.single().otaManifestUrl)
+        assertFalse(decoded.apps.single().hidden)
+        assertNull(decoded.settings?.notifyBuildComplete)
+        assertNull(decoded.settings?.notifyBuildError)
+        assertNull(decoded.settings?.notifyNewVersion)
+        assertNull(decoded.settings?.notifyBuildProgress)
+        assertNull(decoded.settings?.discoveryOwner)
     }
 }
