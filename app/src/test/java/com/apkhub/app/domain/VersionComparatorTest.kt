@@ -24,6 +24,15 @@ class VersionComparatorTest {
     }
 
     @Test
+    fun releaseTagIdentityDoesNotMasqueradeAsNewVersion() {
+        assertFalse(VersionComparator.isNewer("v0.12.17-release-vc32-5623bd7", "0.12.17"))
+        assertFalse(VersionComparator.isReleaseNewer("v0.12.17-release-vc32-5623bd7", "0.12.17", 32L))
+        assertTrue(VersionComparator.isReleaseNewer("v0.12.17-release-vc33-abcdef0", "0.12.17", 32L))
+        assertFalse(VersionComparator.isReleaseNewer("v0.12.17-release-vc32-5623bd7", "0.12.17", 33L))
+        assertTrue(VersionComparator.isNewer("personal-v0.1.31", "0.1.30"))
+    }
+
+    @Test
     fun comparesDateBasedVersions() {
         assertTrue(VersionComparator.isNewer("2026.11.21", "2026.11.05"))
         assertFalse(VersionComparator.isNewer("2026.10.30", "2026.11.01"))

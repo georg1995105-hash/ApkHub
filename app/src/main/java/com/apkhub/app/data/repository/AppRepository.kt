@@ -22,6 +22,7 @@ import com.apkhub.app.data.system.InstallTriggerResult
 import com.apkhub.app.data.system.InstalledAppsInspector
 import com.apkhub.app.data.system.PackageInstallerController
 import com.apkhub.app.domain.logic.ApkAssetSelector
+import com.apkhub.app.domain.logic.AppReleaseSelector
 import com.apkhub.app.domain.logic.ChecksumExtractor
 import com.apkhub.app.domain.logic.OtaManifestParser
 import com.apkhub.app.domain.logic.GitHubUrlParser
@@ -37,6 +38,8 @@ import com.apkhub.app.domain.model.TrackedAppUiModel
 import com.apkhub.app.domain.model.VerificationOutcome
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -78,6 +81,8 @@ class AppRepository(
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+
+    private val otaRefreshMutex = Mutex()
 
     val trackedAppsFlow: Flow<List<TrackedAppUiModel>> = trackedAppDao.observeAll().map { list ->
         list.filter { !it.hidden }.map { it.toUiModel() }
@@ -148,13 +153,13 @@ class AppRepository(
                 displayName = repoDto.name.ifBlank { ref.repo },
                 description = repoDto.description.orEmpty(),
                 avatarUrl = repoDto.owner.avatarUrl,
-                releaseCount = releases.size,
+                releaseCount = releases.count(AppReleaseSelector::isApplicationRelease),
                 latestTag = bestRelease?.tagName,
                 recommendedApkName = selection?.recommended?.name,
                 recommendedApkSize = selection?.recommended?.sizeBytes ?: 0L,
                 selectionNote = selection?.reason
-                    ?: if (releases.isEmpty()) "В репозитории пока нет опубликованных релизов."
-                    else "Нет релизов в канале ${channel.label}."
+                    ?: if (releases.none(AppReleaseSelector::isApplicationRelease)) "В репозитории пока нет релизов Android-приложения."
+                    else "Нет релизов приложения в канале ${channel.label}."
             )
         )
     }
@@ -257,6 +262,7 @@ class AppRepository(
         val installed = installedAppsInspector.getInstalledPackageInfo(pkg)
         val newHasUpdate = computeHasUpdate(
             installedVersionName = installed?.versionName,
+            installedVersionCode = installed?.versionCode,
             latestTag = app.latestTag,
             hasCompatibleAsset = !app.latestAssetUrl.isNullOrBlank()
         )
@@ -277,6 +283,20 @@ class AppRepository(
     suspend fun checkSingleAppUpdate(
         appId: Long,
         forceIgnoreEtag: Boolean = false
+    ): TrackedAppUiModel? {
+        val refreshed = refreshGitHubRelease(appId, forceIgnoreEtag) ?: return null
+        val current = trackedAppDao.getById(appId) ?: return null
+        if (!current.otaManifestUrl.isNullOrBlank()) {
+            // A failed fetch keeps the last successfully checked OTA metadata.
+            refreshOtaForApp(appId)
+            return trackedAppDao.getById(appId)?.toUiModel()
+        }
+        return refreshed
+    }
+
+    private suspend fun refreshGitHubRelease(
+        appId: Long,
+        forceIgnoreEtag: Boolean
     ): TrackedAppUiModel? {
         val entity = trackedAppDao.getById(appId) ?: return null
         val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
@@ -403,7 +423,7 @@ class AppRepository(
                 res.rateLimit?.let { persistRateLimit(it) }
                 val bestRelease = pickLatestReleaseForChannel(res.data, settings.defaultChannel)
                 if (bestRelease == null) {
-                    baseState.copy(lastError = "Подходящие релизы Phantom Release Center не найдены.")
+                    baseState.copy(lastError = "Подходящие релизы Phantom Center не найдены.")
                 } else {
                     val device = deviceInfoProvider.getDeviceProfile()
                     val selection = ApkAssetSelector.selectBestApk(bestRelease.assets, device)
@@ -498,7 +518,7 @@ class AppRepository(
 
     suspend fun downloadAndInstallSelfUpdate(state: SelfUpdateState): Result<Long> {
         val asset = state.asset
-            ?: return Result.failure(IllegalStateException("Нет совместимого APK для обновления Phantom Release Center."))
+            ?: return Result.failure(IllegalStateException("Нет совместимого APK для обновления Phantom Center."))
         val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
         val expectedSha256 = ChecksumExtractor.extractExpectedSha256(state.latestChangelog, asset.name)
         val selfPkg = installedAppsInspector.getSelfPackageInfo()?.packageName
@@ -506,7 +526,7 @@ class AppRepository(
         val taskId = downloadTaskDao.insert(
             DownloadTaskEntity(
                 appId = SELF_UPDATE_APP_ID,
-                appName = "Phantom Release Center",
+                appName = "Phantom Center",
                 repoFullName = state.repoFullName,
                 versionTag = state.latestTag.orEmpty(),
                 assetName = asset.name,
@@ -520,7 +540,7 @@ class AppRepository(
         executeDownloadVerifyAndInstall(
             taskId = taskId,
             appId = SELF_UPDATE_APP_ID,
-            appName = "Phantom Release Center",
+            appName = "Phantom Center",
             repoFullName = state.repoFullName,
             expectedPackageName = selfPkg,
             asset = asset,
@@ -721,6 +741,7 @@ class AppRepository(
                             installedVersionCode = installed?.versionCode ?: task.verifiedVersionCode,
                             hasUpdate = computeHasUpdate(
                                 installedVersionName = installed?.versionName ?: task.verifiedVersionName,
+                                installedVersionCode = installed?.versionCode ?: task.verifiedVersionCode,
                                 latestTag = app.latestTag,
                                 hasCompatibleAsset = !app.latestAssetUrl.isNullOrBlank()
                             )
@@ -951,10 +972,10 @@ class AppRepository(
                 latestAssetUrl = null,
                 latestAssetSizeBytes = 0L,
                 latestAssetAbiNote = null,
-                unsupportedFormatHint = if (releases.isEmpty()) {
-                    "В репозитории нет опубликованных релизов."
+                unsupportedFormatHint = if (releases.none(AppReleaseSelector::isApplicationRelease)) {
+                    "В репозитории нет релизов Android-приложения."
                 } else {
-                    "Нет релизов для канала ${channel.label}."
+                    "Нет релизов приложения для канала ${channel.label}."
                 },
                 hasUpdate = false
             )
@@ -965,6 +986,7 @@ class AppRepository(
         val installedVerName = installed?.versionName
         val hasUpdate = computeHasUpdate(
             installedVersionName = installedVerName,
+            installedVersionCode = installed?.versionCode,
             latestTag = latest.tagName,
             hasCompatibleAsset = selection.recommended != null
         )
@@ -990,22 +1012,18 @@ class AppRepository(
         releases: List<ReleaseInfo>,
         channel: ReleaseChannel
     ): ReleaseInfo? {
-        val eligible = releases.filter { !it.isDraft && channel.includes(it.channel) }
-        if (eligible.isEmpty()) return null
-        return eligible.maxWithOrNull(
-            compareBy<ReleaseInfo> { VersionComparator.parse(it.tagName) }
-                .thenBy { it.publishedAt }
-        )
+        return AppReleaseSelector.latest(releases, channel)
     }
 
     private fun computeHasUpdate(
         installedVersionName: String?,
+        installedVersionCode: Long?,
         latestTag: String?,
         hasCompatibleAsset: Boolean
     ): Boolean {
         if (!hasCompatibleAsset || latestTag.isNullOrBlank()) return false
         if (installedVersionName.isNullOrBlank()) return false
-        return VersionComparator.isNewer(latestTag, installedVersionName)
+        return VersionComparator.isReleaseNewer(latestTag, installedVersionName, installedVersionCode)
     }
 
     private suspend fun persistRateLimit(info: RateLimitInfo) {
@@ -1106,7 +1124,8 @@ class AppRepository(
             otaCheckedAt = otaCheckedAt,
             ruStoreVersionName = ruStoreVersionName,
             ruStoreVersionCode = ruStoreVersionCode,
-            ruStoreCheckedAt = ruStoreCheckedAt
+            ruStoreCheckedAt = ruStoreCheckedAt,
+            otaManifestUrl = otaManifestUrl
         )
     }
 
@@ -1176,32 +1195,38 @@ class AppRepository(
      * Fetches and persists the OTA manifest for an app. [manifestUrl] may point at
      * a committed branch file (ota.json) or a release asset (phantom-ota-metadata.json).
      */
-    suspend fun refreshOtaForApp(appId: Long, manifestUrl: String? = null): Result<Unit> {
-        val entity = trackedAppDao.getById(appId)
-            ?: return Result.failure(IllegalStateException("Приложение не найдено."))
-        val url = (manifestUrl ?: entity.otaManifestUrl)?.trim()
-        if (url.isNullOrBlank()) {
-            return Result.failure(IllegalStateException("Не задан URL OTA-манифеста."))
-        }
-        val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
-        val rawText = gitHubApiClient.fetchTextAsset(url, token)
-        val manifest = OtaManifestParser.parse(rawText)
-            ?: return Result.failure(IllegalStateException("Не удалось разобрать OTA-манифест по ссылке."))
+    suspend fun refreshOtaForApp(appId: Long, manifestUrl: String? = null): Result<Unit> =
+        otaRefreshMutex.withLock {
+            val entity = trackedAppDao.getById(appId)
+                ?: return@withLock Result.failure(IllegalStateException("Приложение не найдено."))
+            val url = (manifestUrl ?: entity.otaManifestUrl)?.trim()
+            if (url.isNullOrBlank()) {
+                return@withLock Result.failure(IllegalArgumentException("Не задан URL OTA-манифеста."))
+            }
+            val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
+            val rawText = gitHubApiClient.fetchTextAssetResult(url, token).getOrElse {
+                return@withLock Result.failure(it)
+            }
+            val manifest = OtaManifestParser.parse(rawText)
+                ?: return@withLock Result.failure(IllegalStateException("Не удалось разобрать OTA-манифест по ссылке."))
 
-        trackedAppDao.update(
-            entity.copy(
-                otaManifestUrl = url,
-                otaVersionName = manifest.versionName ?: manifest.tagName,
-                otaVersionCode = manifest.versionCode,
-                otaApkUrl = manifest.apkUrl,
-                otaSha256 = manifest.sha256,
-                otaSizeBytes = manifest.sizeBytes ?: 0L,
-                otaSource = manifest.source.name,
-                otaCheckedAt = System.currentTimeMillis()
+            val updatedRows = trackedAppDao.updateOtaMetadata(
+                id = appId,
+                url = url,
+                versionName = manifest.versionName ?: manifest.tagName,
+                versionCode = manifest.versionCode,
+                apkUrl = manifest.apkUrl,
+                sha256 = manifest.sha256,
+                sizeBytes = manifest.sizeBytes ?: 0L,
+                source = manifest.source.name,
+                checkedAt = System.currentTimeMillis()
             )
-        )
-        return Result.success(Unit)
-    }
+            if (updatedRows == 0) {
+                Result.failure(IllegalStateException("Приложение не найдено."))
+            } else {
+                Result.success(Unit)
+            }
+        }
 
     /**
      * Checks the latest Actions run for every tracked app and emits one notification
@@ -1225,7 +1250,7 @@ class AppRepository(
             val alreadySeen = latest.id == app.lastBuildRunId && concl == app.lastBuildConclusion
             if (alreadySeen) continue
 
-            trackedAppDao.update(app.copy(lastBuildRunId = latest.id, lastBuildConclusion = concl))
+            if (trackedAppDao.updateBuildState(app.id, latest.id, concl) == 0) continue
 
             val isFailure = latest.conclusion == com.apkhub.app.domain.model.WorkflowConclusion.FAILURE ||
                 latest.conclusion == com.apkhub.app.domain.model.WorkflowConclusion.TIMED_OUT
@@ -1284,7 +1309,8 @@ class AppRepository(
         }
     }
 
-    fun buildVersionSnapshot(app: TrackedAppUiModel): com.apkhub.app.domain.model.VersionSourceSnapshot {
+    fun buildVersionSnapshot(app: TrackedAppUiModel, releases: List<ReleaseInfo>): com.apkhub.app.domain.model.VersionSourceSnapshot {
+        val stable = AppReleaseSelector.latest(releases, ReleaseChannel.STABLE)
         val ota = if (app.hasOta) {
             com.apkhub.app.domain.model.OtaManifest(
                 source = app.otaSource?.let { runCatching { com.apkhub.app.domain.model.OtaSource.valueOf(it) }.getOrNull() }
@@ -1305,10 +1331,10 @@ class AppRepository(
                 installedVersionName = app.installedVersionName,
                 installedVersionCode = app.installedVersionCode,
                 installedDate = null,
-                stableTag = app.latestTag,
-                stableVersionName = app.latestTag,
-                stableDate = app.latestPublishedAt,
-                stableSourceNote = app.latestTag?.let { "Тег релиза $it" },
+                stableTag = stable?.tagName,
+                stableVersionName = stable?.tagName?.let(VersionComparator::normalize),
+                stableDate = stable?.publishedAt,
+                stableSourceNote = stable?.tagName?.let { "Тег релиза $it" },
                 ota = ota,
                 otaDate = app.otaCheckedAt.takeIf { it > 0 }?.toString(),
                 ruStoreVersionName = app.ruStoreVersionName,

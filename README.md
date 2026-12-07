@@ -1,4 +1,4 @@
-# APK HUB for Android
+# Phantom Center for Android
 
 Современный автономный Android-менеджер установки и обновления приложений напрямую из публичных **GitHub Releases**.
 
@@ -17,7 +17,7 @@
 - Фоновая проверка обновлений через `WorkManager` + уведомления.
 - Автономная работа (кеширование релизов в Room), поддержка `ETag` (`If-None-Match` / HTTP `304`), отслеживание лимитов GitHub API и опциональный Personal Access Token.
 - Экспорт и импорт резервной копии списка приложений и настроек в JSON (через Storage Access Framework).
-- Самообновление APK HUB через настраиваемый GitHub-репозиторий.
+- Самообновление Phantom Center через настраиваемый GitHub-репозиторий.
 - Material 3, Jetpack Compose, светлая, тёмная и графитовая темы, адаптивный интерфейс (NavigationBar / NavigationRail + сетка) и фокус-рамка для Android TV / пульта.
 
 ## Требования для сборки
@@ -48,7 +48,7 @@
 22 ноября 2026 года в GitHub Actions успешно завершились `testDebugUnitTest`, `assembleDebug` и загрузка тестового APK: [Android CI run #44965023460](https://github.com/georg1995105-hash/ApkHub/actions/runs/44965023460). **Это подтверждает сборку и модульные тесты, но не испытания на устройстве.**
 
 Перед пользовательским релизом ещё требуется проверить:
-- Работу `PackageInstaller.Session` и `InstallResultReceiver` на реальных устройствах с Android 8–16 (включая сценарии подтверждения пользователем, отмены, конфликта подписи и обновления самого APK HUB).
+- Работу `PackageInstaller.Session` и `InstallResultReceiver` на реальных устройствах с Android 8–16 (включая сценарии подтверждения пользователем, отмены, конфликта подписи и обновления самого Phantom Center).
 - Навигацию пультом (D-Pad) на эмуляторе или реальном Android TV.
 - Поведение `WorkManager` в Doze Mode и выдачу разрешения `POST_NOTIFICATIONS` на Android 13+.
 - Конфигурацию `signingConfigs` для production release-сборки (`keystore`).

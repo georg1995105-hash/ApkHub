@@ -1,6 +1,7 @@
 package com.apkhub.app.data.system
 
 import android.content.Context
+import com.apkhub.app.data.remote.GitHubAssetAccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -109,6 +110,8 @@ class ApkDownloadManager(
         token: String?
     ): DownloadOutcome = withContext(Dispatchers.IO) {
         if (cancelledIds.contains(taskId)) return@withContext DownloadOutcome.Cancelled
+        val secureUrl = GitHubAssetAccess.secureUrl(url)
+            ?: return@withContext DownloadOutcome.Failure("Некорректная HTTPS-ссылка на APK.")
         val safeName = sanitizeFileName(targetFileName)
         val finalFile = File(getApkDirectory(), "${taskId}_$safeName")
         val partFile = File(getApkDirectory(), "${taskId}_$safeName.part")
@@ -117,14 +120,14 @@ class ApkDownloadManager(
         if (finalFile.exists()) finalFile.delete()
 
         val reqBuilder = Request.Builder()
-            .url(url)
+            .url(secureUrl)
             .header("Accept", "application/octet-stream")
             .header("User-Agent", "APK-HUB-Android/1.0")
-        if (!token.isNullOrBlank()) {
-            reqBuilder.header("Authorization", "Bearer ${token.trim()}")
+        GitHubAssetAccess.tokenFor(secureUrl, token)?.let {
+            reqBuilder.header("Authorization", "Bearer $it")
         }
 
-        val call = httpClient.newCall(reqBuilder.build())
+        val call = httpClient.newBuilder().followSslRedirects(false).build().newCall(reqBuilder.build())
         if (activeCalls.putIfAbsent(taskId, call) != null) {
             return@withContext DownloadOutcome.Failure("Загрузка уже выполняется.")
         }

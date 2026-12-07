@@ -1,4 +1,4 @@
-# AGENTS.md — регламент APK HUB
+# AGENTS.md — регламент Phantom Center
 
 ## Единый стандарт исполнения — 05.12.2026
 

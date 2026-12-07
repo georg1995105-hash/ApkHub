@@ -35,7 +35,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +57,8 @@ import com.apkhub.app.ui.components.StatusPill
 @Composable
 fun AppsScreen(
     apps: List<TrackedAppUiModel>,
+    hiddenApps: List<TrackedAppUiModel>,
+    onRestoreHidden: (Long) -> Unit,
     searchQuery: String,
     selectedFilter: AppsFilter,
     checkingAppIds: Set<Long>,
@@ -64,6 +70,7 @@ fun AppsScreen(
     onCheckSingle: (Long) -> Unit,
     onDownloadInstall: (Long) -> Unit
 ) {
+    var showHidden by rememberSaveable { mutableStateOf(false) }
     val filteredApps = remember(apps, searchQuery, selectedFilter) {
         val q = searchQuery.trim().lowercase()
         apps.filter { app ->
@@ -118,6 +125,46 @@ fun AppsScreen(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Добавить")
                 }
+                }
+            }
+        }
+
+        if (hiddenApps.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                HubCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Скрытые приложения (${hiddenApps.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(onClick = { showHidden = !showHidden }) {
+                            Text(if (showHidden) "Свернуть" else "Показать")
+                        }
+                    }
+                }
+            }
+            if (showHidden) {
+                items(hiddenApps, key = { "hidden-${it.id}" }) { app ->
+                    HubCard {
+                        Text(
+                            text = app.displayName,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = app.fullName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        FilledTonalButton(onClick = { onRestoreHidden(app.id) }) {
+                            Text("Восстановить")
+                        }
+                    }
                 }
             }
         }

@@ -209,7 +209,15 @@ fun WorkflowRunCard(
             )
         }
 
-        val job = jobs.firstOrNull()
+        // A completed build job must not hide a running publication job or a failure.
+        val job = jobs.firstOrNull { it.status == WorkflowStatus.IN_PROGRESS }
+            ?: jobs.firstOrNull {
+                it.failedStep != null || it.conclusion == WorkflowConclusion.FAILURE ||
+                    it.conclusion == WorkflowConclusion.TIMED_OUT ||
+                    it.conclusion == WorkflowConclusion.ACTION_REQUIRED
+            }
+            ?: jobs.firstOrNull { it.status == WorkflowStatus.QUEUED }
+            ?: jobs.lastOrNull()
         if (job != null) {
             Spacer(Modifier.height(10.dp))
             if (job.totalSteps > 0) {

@@ -122,26 +122,56 @@ class GitHubApiClient(
         downloadUrl: String,
         token: String? = null,
         maxBytes: Int = 64 * 1024
-    ): String? = withContext(Dispatchers.IO) {
-        val builder = Request.Builder()
-            .url(downloadUrl)
-            .header("User-Agent", userAgent)
-        if (!token.isNullOrBlank()) {
-            builder.header("Authorization", "Bearer $token")
+    ): String? = fetchTextAssetResult(downloadUrl, token, maxBytes).getOrNull()
+
+    suspend fun fetchTextAssetResult(
+        downloadUrl: String,
+        token: String? = null,
+        maxBytes: Int = 64 * 1024
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val url = GitHubAssetAccess.secureUrl(downloadUrl)
+            ?: return@withContext Result.failure(
+                IllegalArgumentException("Укажите корректную HTTPS-ссылку на файл.")
+            )
+        if (maxBytes <= 0) {
+            return@withContext Result.failure(IllegalArgumentException("Некорректный лимит размера файла."))
         }
+
         try {
-            httpClient.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
-                val body = response.body ?: return@withContext null
-                val source = body.source()
-                source.request(maxBytes.toLong())
-                val bytes = source.buffer.clone().readByteArray(
-                    minOf(source.buffer.size, maxBytes.toLong())
-                )
-                bytes.toString(Charsets.UTF_8)
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+            GitHubAssetAccess.tokenFor(url, token)?.let {
+                builder.header("Authorization", "Bearer $it")
             }
-        } catch (_: Exception) {
-            null
+            // OkHttp removes Authorization on cross-origin redirects; do not
+            // follow a redirect that changes the transport from HTTPS to HTTP.
+            val client = httpClient.newBuilder().followSslRedirects(false).build()
+            client.newCall(builder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        IOException("Не удалось загрузить файл (HTTP ${response.code}).")
+                    )
+                }
+                val body = response.body ?: return@withContext Result.failure(
+                    IOException("Сервер вернул пустой ответ.")
+                )
+                val source = body.source()
+                if (body.contentLength() > maxBytes || source.request(maxBytes.toLong() + 1)) {
+                    return@withContext Result.failure(
+                        IOException("Размер файла превышает допустимый предел.")
+                    )
+                }
+                Result.success(source.readUtf8())
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: SocketTimeoutException) {
+            Result.failure(IOException("Превышено время ожидания ответа сервера."))
+        } catch (_: IOException) {
+            Result.failure(IOException("Ошибка сети при загрузке файла. Проверьте соединение."))
+        } catch (_: IllegalArgumentException) {
+            Result.failure(IllegalArgumentException("Некорректные параметры загрузки файла."))
         }
     }
 

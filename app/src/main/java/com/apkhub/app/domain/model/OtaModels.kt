@@ -2,7 +2,7 @@ package com.apkhub.app.domain.model
 
 /**
  * Normalised view of an external OTA manifest, independent of the concrete JSON
- * dialect it was parsed from. Phantom Release Center reads two real formats:
+ * dialect it was parsed from. Phantom Center reads two real formats:
  *  - "asset digest" manifests shipped as a GitHub release asset
  *    (e.g. phantom-ota-metadata.json: tag_name/body/assets[].{name,size,digest,...}).
  *  - "flat" manifests committed to a branch

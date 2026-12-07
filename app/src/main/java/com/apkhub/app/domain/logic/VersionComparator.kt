@@ -4,6 +4,18 @@ object VersionComparator {
     private val leadingPrefixRegex = Regex("""^(?i)(?:version|ver|rel|release|android|app|v)[._\-\s]*""")
     private val tokenSplitRegex = Regex("""[._\-+\s]+""")
     private val mixedTokenRegex = Regex("""([0-9]+)|([A-Za-z]+)""")
+    // File Pro's release tags carry Android versionCode and source revision, not prerelease numbers.
+    private val identitySuffixRegex = Regex("""(?i)[._-]vc(\d+)(?:[._-][0-9a-f]{7,40})?$""")
+    private val stableLabelSuffixRegex = Regex("""(?i)[._-](release|stable|final)$""")
+
+    fun versionCodeFromTag(raw: String): Long? =
+        identitySuffixRegex.find(raw.trim())?.groupValues?.getOrNull(1)?.toLongOrNull()
+
+    fun isReleaseNewer(tag: String, installedVersionName: String, installedVersionCode: Long?): Boolean {
+        val versionCode = versionCodeFromTag(tag)
+        return if (versionCode != null && installedVersionCode != null) versionCode > installedVersionCode
+        else isNewer(tag, installedVersionName)
+    }
 
     data class ParsedVersion(
         val numericParts: List<Long>,
@@ -40,7 +52,8 @@ object VersionComparator {
                 result = result.substring(firstDigitIdx)
             }
         }
-        return result.trim()
+        val version = identitySuffixRegex.replace(result.trim(), "")
+        return stableLabelSuffixRegex.replace(version, "")
     }
 
     fun parse(raw: String): ParsedVersion {

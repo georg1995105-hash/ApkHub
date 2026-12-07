@@ -440,9 +440,9 @@ class ApkHubViewModel(
             val result = repo.checkSelfUpdate()
             _selfUpdateState.value = result.copy(isChecking = false)
             val msg = when {
-                result.hasUpdate -> "Доступна новая версия Phantom Release Center ${result.latestTag}"
+                result.hasUpdate -> "Доступна новая версия Phantom Center ${result.latestTag}"
                 !result.lastError.isNullOrBlank() -> result.lastError
-                else -> "Установлена актуальная версия Phantom Release Center (${result.currentVersionName})"
+                else -> "Установлена актуальная версия Phantom Center (${result.currentVersionName})"
             }
             _events.emit(UiEvent.ShowMessage(msg))
         }
@@ -457,7 +457,7 @@ class ApkHubViewModel(
             }
             val res = repo.downloadAndInstallSelfUpdate(current)
             res.onFailure {
-                _events.emit(UiEvent.ShowMessage(it.message ?: "Ошибка обновления Phantom Release Center"))
+                _events.emit(UiEvent.ShowMessage(it.message ?: "Ошибка обновления Phantom Center"))
             }
         }
     }
@@ -549,30 +549,62 @@ class ApkHubViewModel(
 
     private val _loadingWorkflows = MutableStateFlow(false)
     val loadingWorkflows: StateFlow<Boolean> = _loadingWorkflows.asStateFlow()
+    private val loadingWorkflowAppIds = mutableSetOf<Long>()
+    private val workflowJobRequests = mutableMapOf<Long, Long>()
+    private var nextWorkflowRequest = 0L
 
     private val _discovered = MutableStateFlow<List<RepoPreview>>(emptyList())
     val discovered: StateFlow<List<RepoPreview>> = _discovered.asStateFlow()
 
+    private val _addingDiscoveredKeys = MutableStateFlow<Set<String>>(emptySet())
+    val addingDiscoveredKeys: StateFlow<Set<String>> = _addingDiscoveredKeys.asStateFlow()
+
     private val _isDiscovering = MutableStateFlow(false)
     val isDiscovering: StateFlow<Boolean> = _isDiscovering.asStateFlow()
 
-    fun versionSnapshotFor(app: TrackedAppUiModel): VersionSourceSnapshot = repo.buildVersionSnapshot(app)
+    fun versionSnapshotFor(app: TrackedAppUiModel, releases: List<ReleaseInfo>): VersionSourceSnapshot = repo.buildVersionSnapshot(app, releases)
 
     fun loadWorkflowRuns(appId: Long) {
         viewModelScope.launch {
+            if (!loadingWorkflowAppIds.add(appId)) return@launch
             _loadingWorkflows.value = true
-            repo.fetchWorkflowRuns(appId)
-                .onSuccess { runs -> _workflowRuns.update { it + (appId to runs) } }
-                .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось загрузить сборки")) }
-            _loadingWorkflows.value = false
+            try {
+                repo.fetchWorkflowRuns(appId)
+                    .onSuccess { runs ->
+                        val previousRunIds = _workflowRuns.value[appId].orEmpty().map { it.id }.toSet()
+                        val refreshIds = runs.take(6)
+                            .filter { _workflowJobs.value.containsKey(it.id) || workflowJobRequests.containsKey(it.id) }
+                            .map { it.id }
+                            .toSet()
+                        val currentRunIds = runs.map { it.id }.toSet()
+                        val invalidateIds = previousRunIds - currentRunIds + refreshIds
+                        // Never show cached running steps with a newly completed run.
+                        _workflowJobs.update { it - invalidateIds }
+                        invalidateIds.forEach { workflowJobRequests.remove(it) }
+                        _workflowRuns.update { it + (appId to runs) }
+                        refreshIds.forEach { runId -> loadWorkflowJobs(appId, runId) }
+                    }
+                    .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось загрузить сборки")) }
+            } finally {
+                loadingWorkflowAppIds.remove(appId)
+                _loadingWorkflows.value = loadingWorkflowAppIds.isNotEmpty()
+            }
         }
     }
 
     fun loadWorkflowJobs(appId: Long, runId: Long) {
         viewModelScope.launch {
-            repo.fetchWorkflowJobs(appId, runId)
-                .onSuccess { jobs -> _workflowJobs.update { it + (runId to jobs) } }
-                .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось загрузить этапы")) }
+            val request = ++nextWorkflowRequest
+            workflowJobRequests[runId] = request
+            _workflowJobs.update { it - runId }
+            try {
+                val result = repo.fetchWorkflowJobs(appId, runId)
+                if (workflowJobRequests[runId] != request) return@launch
+                result.onSuccess { jobs -> _workflowJobs.update { it + (runId to jobs) } }
+                    .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось загрузить этапы")) }
+            } finally {
+                if (workflowJobRequests[runId] == request) workflowJobRequests.remove(runId)
+            }
         }
     }
 
@@ -584,7 +616,10 @@ class ApkHubViewModel(
     }
 
     fun unhideApp(appId: Long) {
-        viewModelScope.launch { repo.setAppHidden(appId, false) }
+        viewModelScope.launch {
+            repo.setAppHidden(appId, false)
+            _events.emit(UiEvent.ShowMessage("Приложение восстановлено"))
+        }
     }
 
     fun setOtaManifestUrl(appId: Long, url: String) {
@@ -604,28 +639,42 @@ class ApkHubViewModel(
 
     fun discoverRepositories(owner: String) {
         viewModelScope.launch {
+            if (_isDiscovering.value || owner.isBlank()) return@launch
             _isDiscovering.value = true
-            repo.discoverRepositories(owner)
-                .onSuccess { list ->
-                    _discovered.value = list
-                    if (list.isEmpty()) _events.emit(UiEvent.ShowMessage("Новых Android-репозиториев не найдено"))
-                }
-                .onFailure {
-                    _discovered.value = emptyList()
-                    _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось получить репозитории"))
-                }
-            _isDiscovering.value = false
+            _discovered.value = emptyList()
+            try {
+                repo.discoverRepositories(owner)
+                    .onSuccess { list ->
+                        _discovered.value = list
+                        if (list.isEmpty()) _events.emit(UiEvent.ShowMessage("Новых Android-репозиториев не найдено"))
+                    }
+                    .onFailure {
+                        _discovered.value = emptyList()
+                        _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось получить репозитории"))
+                    }
+            } finally {
+                _isDiscovering.value = false
+            }
         }
     }
 
     fun addDiscovered(preview: RepoPreview) {
         viewModelScope.launch {
-            repo.addRepository("${preview.owner}/${preview.repo}", settings.value.defaultChannel)
-                .onSuccess {
-                    _discovered.update { list -> list.filterNot { it.owner == preview.owner && it.repo == preview.repo } }
-                    _events.emit(UiEvent.ShowMessage("Добавлено: ${preview.displayName}"))
-                }
-                .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось добавить репозиторий")) }
+            val key = "${preview.owner}/${preview.repo}".lowercase()
+            if (key in _addingDiscoveredKeys.value) return@launch
+            _addingDiscoveredKeys.update { it + key }
+            try {
+                repo.addRepository("${preview.owner}/${preview.repo}", settings.value.defaultChannel)
+                    .onSuccess {
+                        _discovered.update { list ->
+                            list.filterNot { "${it.owner}/${it.repo}".lowercase() == key }
+                        }
+                        _events.emit(UiEvent.ShowMessage("Добавлено: ${preview.displayName}"))
+                    }
+                    .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось добавить репозиторий")) }
+            } finally {
+                _addingDiscoveredKeys.update { it - key }
+            }
         }
     }
 

@@ -32,7 +32,46 @@ interface TrackedAppDao {
     suspend fun insert(entity: TrackedAppEntity): Long
 
     @Update
-    suspend fun update(entity: TrackedAppEntity)
+    suspend fun updateRow(entity: TrackedAppEntity)
+
+    /**
+     * Regular package/release updates may hold an older snapshot while an OTA
+     * request or notification completes. Preserve those independently managed
+     * columns atomically instead of restoring stale values.
+     */
+    @Transaction
+    suspend fun update(entity: TrackedAppEntity) {
+        val current = getById(entity.id) ?: return
+        updateRow(entity.copy(
+            hidden = current.hidden,
+            otaManifestUrl = current.otaManifestUrl,
+            otaVersionName = current.otaVersionName,
+            otaVersionCode = current.otaVersionCode,
+            otaApkUrl = current.otaApkUrl,
+            otaSha256 = current.otaSha256,
+            otaSizeBytes = current.otaSizeBytes,
+            otaSource = current.otaSource,
+            otaCheckedAt = current.otaCheckedAt,
+            ruStoreVersionName = current.ruStoreVersionName,
+            ruStoreVersionCode = current.ruStoreVersionCode,
+            ruStoreCheckedAt = current.ruStoreCheckedAt,
+            lastBuildRunId = current.lastBuildRunId,
+            lastBuildConclusion = current.lastBuildConclusion
+        ))
+    }
+
+    @Query("""UPDATE tracked_apps SET otaManifestUrl = :url, otaVersionName = :versionName,
+        otaVersionCode = :versionCode, otaApkUrl = :apkUrl, otaSha256 = :sha256,
+        otaSizeBytes = :sizeBytes, otaSource = :source, otaCheckedAt = :checkedAt WHERE id = :id""")
+    suspend fun updateOtaMetadata(
+        id: Long, url: String, versionName: String?, versionCode: Long?, apkUrl: String?,
+        sha256: String?, sizeBytes: Long, source: String, checkedAt: Long
+    ): Int
+
+    @Query("""UPDATE tracked_apps SET lastBuildRunId = :runId, lastBuildConclusion = :conclusion
+        WHERE id = :id AND (lastBuildRunId < :runId OR
+          (lastBuildRunId = :runId AND lastBuildConclusion IS NOT :conclusion))""")
+    suspend fun updateBuildState(id: Long, runId: Long, conclusion: String): Int
 
     @Query("DELETE FROM tracked_apps WHERE id = :id")
     suspend fun deleteById(id: Long)

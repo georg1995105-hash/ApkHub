@@ -182,7 +182,8 @@ data class TrackedAppUiModel(
     val otaCheckedAt: Long = 0L,
     val ruStoreVersionName: String? = null,
     val ruStoreVersionCode: Long? = null,
-    val ruStoreCheckedAt: Long = 0L
+    val ruStoreCheckedAt: Long = 0L,
+    val otaManifestUrl: String? = null
 ) {
     val fullName: String get() = "$owner/$repo"
     val isInstalled: Boolean get() = !packageName.isNullOrBlank() && installedVersionName != null

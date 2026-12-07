@@ -57,6 +57,7 @@ fun ApkHubRoot(
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val apps by viewModel.apps.collectAsStateWithLifecycle()
+    val hiddenApps by viewModel.hiddenApps.collectAsStateWithLifecycle()
     val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
     val progressMap by viewModel.activeDownloadProgress.collectAsStateWithLifecycle()
     val history by viewModel.activityHistory.collectAsStateWithLifecycle()
@@ -75,6 +76,8 @@ fun ApkHubRoot(
     val addRepoDialog by viewModel.addRepoDialog.collectAsStateWithLifecycle()
     val selfUpdateState by viewModel.selfUpdateState.collectAsStateWithLifecycle()
     val isDiscovering by viewModel.isDiscovering.collectAsStateWithLifecycle()
+    val discoveredApps by viewModel.discovered.collectAsStateWithLifecycle()
+    val addingDiscoveredKeys by viewModel.addingDiscoveredKeys.collectAsStateWithLifecycle()
 
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.HOME) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -94,7 +97,7 @@ fun ApkHubRoot(
                 is UiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.text)
                 is UiEvent.RequestInstallPermission -> {
                     snackbarHostState.showSnackbar(
-                        "Разрешите установку неизвестных приложений для Phantom Release Center."
+                        "Разрешите установку неизвестных приложений для Phantom Center."
                     )
                     onOpenInstallPermissionSettings()
                 }
@@ -182,6 +185,8 @@ fun ApkHubRoot(
 
                             MainDestination.APPS -> AppsScreen(
                                 apps = apps,
+                                hiddenApps = hiddenApps,
+                                onRestoreHidden = viewModel::unhideApp,
                                 searchQuery = searchQuery,
                                 selectedFilter = selectedFilter,
                                 checkingAppIds = checkingAppIds,
@@ -232,6 +237,9 @@ fun ApkHubRoot(
                                 onNotifyBuildProgressChange = viewModel::setNotifyBuildProgress,
                                 discoveryOwner = settings.discoveryOwner,
                                 isDiscovering = isDiscovering,
+                                discoveredApps = discoveredApps,
+                                addingDiscoveredKeys = addingDiscoveredKeys,
+                                onAddDiscovered = viewModel::addDiscovered,
                                 onSaveDiscoveryOwner = viewModel::setDiscoveryOwner,
                                 onDiscover = viewModel::discoverRepositories
                             )
@@ -266,7 +274,7 @@ fun ApkHubRoot(
                 val workflowRunsMap by viewModel.workflowRuns.collectAsStateWithLifecycle()
                 val workflowJobsMap by viewModel.workflowJobs.collectAsStateWithLifecycle()
                 val loadingWorkflows by viewModel.loadingWorkflows.collectAsStateWithLifecycle()
-                val versionSnapshot = remember(selectedApp) { viewModel.versionSnapshotFor(selectedApp) }
+                val versionSnapshot = remember(selectedApp, releases) { viewModel.versionSnapshotFor(selectedApp, releases) }
                 val context = androidx.compose.ui.platform.LocalContext.current
 
                 AppDetailSheet(

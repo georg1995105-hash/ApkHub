@@ -148,7 +148,12 @@ class SettingsDataStore(private val context: Context) {
         wifiOnlyUpdates: Boolean,
         themeMode: AppThemeMode,
         selfUpdateRepo: String?,
-        autoDeleteApkAfterInstall: Boolean
+        autoDeleteApkAfterInstall: Boolean,
+        notifyBuildComplete: Boolean? = null,
+        notifyBuildError: Boolean? = null,
+        notifyNewVersion: Boolean? = null,
+        notifyBuildProgress: Boolean? = null,
+        discoveryOwner: String? = null
     ) {
         context.apkHubDataStore.edit { prefs ->
             prefs[Keys.DEFAULT_CHANNEL] = defaultChannel.name
@@ -159,6 +164,11 @@ class SettingsDataStore(private val context: Context) {
                 prefs[Keys.SELF_UPDATE_REPO] = selfUpdateRepo.trim()
             }
             prefs[Keys.AUTO_DELETE_APK] = autoDeleteApkAfterInstall
+            notifyBuildComplete?.let { prefs[Keys.NOTIFY_BUILD_COMPLETE] = it }
+            notifyBuildError?.let { prefs[Keys.NOTIFY_BUILD_ERROR] = it }
+            notifyNewVersion?.let { prefs[Keys.NOTIFY_NEW_VERSION] = it }
+            notifyBuildProgress?.let { prefs[Keys.NOTIFY_BUILD_PROGRESS] = it }
+            discoveryOwner?.let { prefs[Keys.DISCOVERY_OWNER] = it.trim() }
         }
     }
 }
