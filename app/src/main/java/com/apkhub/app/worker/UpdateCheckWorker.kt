@@ -18,9 +18,18 @@ class UpdateCheckWorker(
             return Result.retry()
         }
 
+        val settings = container.settingsDataStore.getSettingsSnapshot()
         val summary = container.appRepository.checkAllUpdates()
-        if (summary.updatesFound.isNotEmpty()) {
+        if (settings.notifyNewVersion && summary.updatesFound.isNotEmpty()) {
             container.notificationHelper.showUpdatesAvailableNotification(summary.updatesFound)
+        }
+
+        if (settings.notifyBuildComplete || settings.notifyBuildError) {
+            container.appRepository.notifyBuildTransitions(
+                notifyComplete = settings.notifyBuildComplete,
+                notifyError = settings.notifyBuildError,
+                notifier = container.notificationHelper
+            )
         }
 
         return if (summary.rateLimited) {

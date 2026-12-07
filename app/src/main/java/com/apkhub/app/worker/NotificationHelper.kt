@@ -28,6 +28,15 @@ class NotificationHelper(private val context: Context) {
             description = context.getString(R.string.notification_channel_updates_desc)
         }
         manager.createNotificationChannel(channel)
+
+        val buildChannel = NotificationChannel(
+            CHANNEL_BUILDS,
+            context.getString(R.string.notification_channel_builds_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = context.getString(R.string.notification_channel_builds_desc)
+        }
+        manager.createNotificationChannel(buildChannel)
     }
 
     fun hasNotificationPermission(): Boolean {
@@ -81,8 +90,51 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
+    fun showBuildNotification(
+        notificationKey: Int,
+        title: String,
+        body: String,
+        htmlUrl: String?
+    ) {
+        if (!hasNotificationPermission()) return
+        ensureChannels()
+
+        val intent = if (!htmlUrl.isNullOrBlank()) {
+            Intent(Intent.ACTION_VIEW, android.net.Uri.parse(htmlUrl)).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+        } else {
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notificationKey,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_BUILDS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_BUILDS + notificationKey, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
     companion object {
         const val CHANNEL_UPDATES = "apkhub_updates_channel"
+        const val CHANNEL_BUILDS = "apkhub_builds_channel"
         const val NOTIFICATION_ID_UPDATES = 2001
+        const val NOTIFICATION_ID_BUILDS = 3000
     }
 }

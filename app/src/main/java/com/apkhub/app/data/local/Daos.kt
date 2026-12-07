@@ -36,6 +36,9 @@ interface TrackedAppDao {
 
     @Query("DELETE FROM tracked_apps WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("UPDATE tracked_apps SET hidden = :hidden WHERE id = :id")
+    suspend fun setHidden(id: Long, hidden: Boolean)
 }
 
 @Dao

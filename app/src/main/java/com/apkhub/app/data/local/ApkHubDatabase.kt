@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         DownloadTaskEntity::class,
         ActivityHistoryEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class ApkHubDatabase : RoomDatabase() {

@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">APK HUB</string>
-    <string name="notification_channel_updates_name">Обновления приложений</string>
-    <string name="notification_channel_updates_desc">Уведомления о новых релизах на GitHub</string>
+    <string name="app_name">Phantom Release Center</string>
+    <string name="notification_channel_updates_name">Новые версии</string>
+    <string name="notification_channel_updates_desc">Уведомления о новых доступных версиях на GitHub</string>
+    <string name="notification_channel_builds_name">Сборки GitHub Actions</string>
+    <string name="notification_channel_builds_desc">Завершение и ошибки сборок в GitHub Actions</string>
 </resources>

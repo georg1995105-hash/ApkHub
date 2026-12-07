@@ -2,6 +2,11 @@ package com.apkhub.app.data.remote
 
 import com.apkhub.app.domain.logic.ReleaseChannelClassifier
 import com.apkhub.app.domain.model.RateLimitInfo
+import com.apkhub.app.domain.model.WorkflowConclusion
+import com.apkhub.app.domain.model.WorkflowJobInfo
+import com.apkhub.app.domain.model.WorkflowRunInfo
+import com.apkhub.app.domain.model.WorkflowStatus
+import com.apkhub.app.domain.model.WorkflowStepInfo
 import com.apkhub.app.domain.model.ReleaseAsset
 import com.apkhub.app.domain.model.ReleaseInfo
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +142,79 @@ class GitHubApiClient(
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    suspend fun fetchWorkflowRuns(
+        owner: String,
+        repo: String,
+        token: String? = null,
+        perPage: Int = 15
+    ): GitHubResult<List<WorkflowRunInfo>> = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trimEnd('/')}/repos/$owner/$repo/actions/runs?per_page=$perPage"
+        executeGet(url = url, token = token, etag = null) { body ->
+            val dto = json.decodeFromString<GitHubWorkflowRunsDto>(body)
+            dto.workflowRuns.map { run ->
+                WorkflowRunInfo(
+                    id = run.id,
+                    name = run.displayTitle?.takeIf { it.isNotBlank() } ?: run.name.orEmpty(),
+                    workflowName = run.name.orEmpty(),
+                    headBranch = run.headBranch.orEmpty(),
+                    event = run.event.orEmpty(),
+                    status = WorkflowStatus.from(run.status),
+                    conclusion = WorkflowConclusion.from(run.conclusion),
+                    runNumber = run.runNumber,
+                    htmlUrl = run.htmlUrl,
+                    createdAt = run.createdAt.orEmpty(),
+                    updatedAt = run.updatedAt.orEmpty(),
+                    headSha = run.headSha,
+                    commitMessage = run.headCommit?.message?.lineSequence()?.firstOrNull()
+                )
+            }
+        }
+    }
+
+    suspend fun fetchJobsForRun(
+        owner: String,
+        repo: String,
+        runId: Long,
+        token: String? = null
+    ): GitHubResult<List<WorkflowJobInfo>> = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trimEnd('/')}/repos/$owner/$repo/actions/runs/$runId/jobs"
+        executeGet(url = url, token = token, etag = null) { body ->
+            val dto = json.decodeFromString<GitHubJobsDto>(body)
+            dto.jobs.map { job ->
+                WorkflowJobInfo(
+                    id = job.id,
+                    name = job.name,
+                    status = WorkflowStatus.from(job.status),
+                    conclusion = WorkflowConclusion.from(job.conclusion),
+                    startedAt = job.startedAt,
+                    completedAt = job.completedAt,
+                    htmlUrl = job.htmlUrl,
+                    steps = job.steps
+                        .sortedBy { it.number }
+                        .map { step ->
+                            WorkflowStepInfo(
+                                name = step.name,
+                                status = WorkflowStatus.from(step.status),
+                                conclusion = WorkflowConclusion.from(step.conclusion),
+                                number = step.number
+                            )
+                        }
+                )
+            }
+        }
+    }
+
+    suspend fun fetchOwnerRepos(
+        owner: String,
+        token: String? = null,
+        perPage: Int = 100
+    ): GitHubResult<List<GitHubUserRepoDto>> = withContext(Dispatchers.IO) {
+        val url = "${baseUrl.trimEnd('/')}/users/$owner/repos?per_page=$perPage&sort=pushed&type=owner"
+        executeGet(url = url, token = token, etag = null) { body ->
+            json.decodeFromString<List<GitHubUserRepoDto>>(body)
         }
     }
 

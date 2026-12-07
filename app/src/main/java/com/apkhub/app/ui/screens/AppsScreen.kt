@@ -271,6 +271,15 @@ private fun AppCatalogCard(
                         MaterialTheme.colorScheme.onSurface
                     }
                 )
+                if (app.hasOta && app.otaVersionName != null) {
+                    Text(
+                        text = "OTA: ${app.otaVersionName}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(8.dp))

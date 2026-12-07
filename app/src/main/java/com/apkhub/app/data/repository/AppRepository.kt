@@ -23,6 +23,7 @@ import com.apkhub.app.data.system.InstalledAppsInspector
 import com.apkhub.app.data.system.PackageInstallerController
 import com.apkhub.app.domain.logic.ApkAssetSelector
 import com.apkhub.app.domain.logic.ChecksumExtractor
+import com.apkhub.app.domain.logic.OtaManifestParser
 import com.apkhub.app.domain.logic.GitHubUrlParser
 import com.apkhub.app.domain.logic.VersionComparator
 import com.apkhub.app.domain.model.DownloadStatus
@@ -79,7 +80,11 @@ class AppRepository(
     }
 
     val trackedAppsFlow: Flow<List<TrackedAppUiModel>> = trackedAppDao.observeAll().map { list ->
-        list.map { it.toUiModel() }
+        list.filter { !it.hidden }.map { it.toUiModel() }
+    }
+
+    val hiddenAppsFlow: Flow<List<TrackedAppUiModel>> = trackedAppDao.observeAll().map { list ->
+        list.filter { it.hidden }.map { it.toUiModel() }
     }
 
     val downloadTasksFlow: Flow<List<DownloadTaskEntity>> = downloadTaskDao.observeAll()
@@ -398,7 +403,7 @@ class AppRepository(
                 res.rateLimit?.let { persistRateLimit(it) }
                 val bestRelease = pickLatestReleaseForChannel(res.data, settings.defaultChannel)
                 if (bestRelease == null) {
-                    baseState.copy(lastError = "Подходящие релизы APK HUB не найдены.")
+                    baseState.copy(lastError = "Подходящие релизы Phantom Release Center не найдены.")
                 } else {
                     val device = deviceInfoProvider.getDeviceProfile()
                     val selection = ApkAssetSelector.selectBestApk(bestRelease.assets, device)
@@ -493,7 +498,7 @@ class AppRepository(
 
     suspend fun downloadAndInstallSelfUpdate(state: SelfUpdateState): Result<Long> {
         val asset = state.asset
-            ?: return Result.failure(IllegalStateException("Нет совместимого APK для обновления APK HUB."))
+            ?: return Result.failure(IllegalStateException("Нет совместимого APK для обновления Phantom Release Center."))
         val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
         val expectedSha256 = ChecksumExtractor.extractExpectedSha256(state.latestChangelog, asset.name)
         val selfPkg = installedAppsInspector.getSelfPackageInfo()?.packageName
@@ -501,7 +506,7 @@ class AppRepository(
         val taskId = downloadTaskDao.insert(
             DownloadTaskEntity(
                 appId = SELF_UPDATE_APP_ID,
-                appName = "APK HUB",
+                appName = "Phantom Release Center",
                 repoFullName = state.repoFullName,
                 versionTag = state.latestTag.orEmpty(),
                 assetName = asset.name,
@@ -515,7 +520,7 @@ class AppRepository(
         executeDownloadVerifyAndInstall(
             taskId = taskId,
             appId = SELF_UPDATE_APP_ID,
-            appName = "APK HUB",
+            appName = "Phantom Release Center",
             repoFullName = state.repoFullName,
             expectedPackageName = selfPkg,
             asset = asset,
@@ -1090,7 +1095,226 @@ class AppRepository(
             hasUpdate = hasUpdate,
             lastCheckedAt = lastCheckedAt,
             lastError = lastError,
-            isSelfApp = isSelfApp
+            isSelfApp = isSelfApp,
+            hidden = hidden,
+            otaVersionName = otaVersionName,
+            otaVersionCode = otaVersionCode,
+            otaApkUrl = otaApkUrl,
+            otaSha256 = otaSha256,
+            otaSizeBytes = otaSizeBytes,
+            otaSource = otaSource,
+            otaCheckedAt = otaCheckedAt,
+            ruStoreVersionName = ruStoreVersionName,
+            ruStoreVersionCode = ruStoreVersionCode,
+            ruStoreCheckedAt = ruStoreCheckedAt
+        )
+    }
+
+    suspend fun setAppHidden(appId: Long, hidden: Boolean) {
+        trackedAppDao.setHidden(appId, hidden)
+    }
+
+    /**
+     * Discovers the owner's Android repositories (those that expose releases or
+     * look like Android projects), excluding already-tracked and non-Android repos.
+     */
+    suspend fun discoverRepositories(owner: String): Result<List<RepoPreview>> {
+        val cleanOwner = owner.trim().trim('/')
+        if (cleanOwner.isBlank()) {
+            return Result.failure(IllegalArgumentException("Укажите имя пользователя или организации GitHub."))
+        }
+        val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
+        val result = gitHubApiClient.fetchOwnerRepos(cleanOwner, token)
+        val repos = when (result) {
+            is GitHubResult.Success -> {
+                result.rateLimit?.let { persistRateLimit(it) }
+                result.data
+            }
+            is GitHubResult.NotModified -> emptyList()
+            is GitHubResult.Error -> {
+                result.rateLimit?.let { persistRateLimit(it) }
+                return Result.failure(IllegalStateException(result.message))
+            }
+        }
+
+        val tracked = trackedAppDao.getAllOnce()
+            .map { "${it.owner}/${it.repo}".lowercase() }
+            .toSet()
+
+        val candidates = repos
+            .asSequence()
+            .filter { !it.archived && !it.fork }
+            .filter { it.fullName.lowercase() !in tracked }
+            .filter { isLikelyAndroidRepo(it.language, it.name, it.description) }
+            .map { dto ->
+                RepoPreview(
+                    owner = dto.owner.login.ifBlank { cleanOwner },
+                    repo = dto.name,
+                    displayName = dto.name,
+                    description = dto.description.orEmpty(),
+                    avatarUrl = dto.owner.avatarUrl,
+                    releaseCount = 0,
+                    latestTag = null,
+                    recommendedApkName = null,
+                    recommendedApkSize = 0L,
+                    selectionNote = dto.language?.let { "Язык: $it" } ?: "Android-проект"
+                )
+            }
+            .toList()
+
+        return Result.success(candidates)
+    }
+
+    private fun isLikelyAndroidRepo(language: String?, name: String, description: String?): Boolean {
+        val lang = language?.lowercase()
+        if (lang == "kotlin" || lang == "java") return true
+        val haystack = "$name ${description.orEmpty()}".lowercase()
+        return listOf("android", "apk", ".apk", "jetpack", "compose").any { haystack.contains(it) }
+    }
+
+    /**
+     * Fetches and persists the OTA manifest for an app. [manifestUrl] may point at
+     * a committed branch file (ota.json) or a release asset (phantom-ota-metadata.json).
+     */
+    suspend fun refreshOtaForApp(appId: Long, manifestUrl: String? = null): Result<Unit> {
+        val entity = trackedAppDao.getById(appId)
+            ?: return Result.failure(IllegalStateException("Приложение не найдено."))
+        val url = (manifestUrl ?: entity.otaManifestUrl)?.trim()
+        if (url.isNullOrBlank()) {
+            return Result.failure(IllegalStateException("Не задан URL OTA-манифеста."))
+        }
+        val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
+        val rawText = gitHubApiClient.fetchTextAsset(url, token)
+        val manifest = OtaManifestParser.parse(rawText)
+            ?: return Result.failure(IllegalStateException("Не удалось разобрать OTA-манифест по ссылке."))
+
+        trackedAppDao.update(
+            entity.copy(
+                otaManifestUrl = url,
+                otaVersionName = manifest.versionName ?: manifest.tagName,
+                otaVersionCode = manifest.versionCode,
+                otaApkUrl = manifest.apkUrl,
+                otaSha256 = manifest.sha256,
+                otaSizeBytes = manifest.sizeBytes ?: 0L,
+                otaSource = manifest.source.name,
+                otaCheckedAt = System.currentTimeMillis()
+            )
+        )
+        return Result.success(Unit)
+    }
+
+    /**
+     * Checks the latest Actions run for every tracked app and emits one notification
+     * per run that newly transitioned to completed, respecting user preferences.
+     * De-duplicates via lastBuildRunId/lastBuildConclusion persisted on the entity.
+     */
+    suspend fun notifyBuildTransitions(
+        notifyComplete: Boolean,
+        notifyError: Boolean,
+        notifier: com.apkhub.app.worker.NotificationHelper
+    ) {
+        val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
+        val apps = trackedAppDao.getAllOnce().filter { !it.hidden }
+        for (app in apps) {
+            val res = gitHubApiClient.fetchWorkflowRuns(app.owner, app.repo, token, perPage = 1)
+            val success = res as? GitHubResult.Success ?: continue
+            success.rateLimit?.let { persistRateLimit(it) }
+            val latest = success.data.firstOrNull() ?: continue
+            if (latest.isRunning) continue
+            val concl = latest.conclusion.name
+            val alreadySeen = latest.id == app.lastBuildRunId && concl == app.lastBuildConclusion
+            if (alreadySeen) continue
+
+            trackedAppDao.update(app.copy(lastBuildRunId = latest.id, lastBuildConclusion = concl))
+
+            val isFailure = latest.conclusion == com.apkhub.app.domain.model.WorkflowConclusion.FAILURE ||
+                latest.conclusion == com.apkhub.app.domain.model.WorkflowConclusion.TIMED_OUT
+            when {
+                isFailure && notifyError -> notifier.showBuildNotification(
+                    notificationKey = (latest.id % 1000).toInt(),
+                    title = "Сборка не прошла: ${app.displayName}",
+                    body = "${latest.workflowName} • ${latest.conclusion.label} • #${latest.runNumber}",
+                    htmlUrl = latest.htmlUrl
+                )
+                !isFailure && latest.conclusion == com.apkhub.app.domain.model.WorkflowConclusion.SUCCESS && notifyComplete ->
+                    notifier.showBuildNotification(
+                        notificationKey = (latest.id % 1000).toInt(),
+                        title = "Сборка готова: ${app.displayName}",
+                        body = "${latest.workflowName} • успешно • #${latest.runNumber}",
+                        htmlUrl = latest.htmlUrl
+                    )
+            }
+        }
+    }
+
+    suspend fun fetchWorkflowRuns(appId: Long): Result<List<com.apkhub.app.domain.model.WorkflowRunInfo>> {
+        val entity = trackedAppDao.getById(appId)
+            ?: return Result.failure(IllegalStateException("Приложение не найдено."))
+        val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
+        return when (val res = gitHubApiClient.fetchWorkflowRuns(entity.owner, entity.repo, token)) {
+            is GitHubResult.Success -> {
+                res.rateLimit?.let { persistRateLimit(it) }
+                Result.success(res.data)
+            }
+            is GitHubResult.NotModified -> Result.success(emptyList())
+            is GitHubResult.Error -> {
+                res.rateLimit?.let { persistRateLimit(it) }
+                Result.failure(IllegalStateException(res.message))
+            }
+        }
+    }
+
+    suspend fun fetchWorkflowJobs(
+        appId: Long,
+        runId: Long
+    ): Result<List<com.apkhub.app.domain.model.WorkflowJobInfo>> {
+        val entity = trackedAppDao.getById(appId)
+            ?: return Result.failure(IllegalStateException("Приложение не найдено."))
+        val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
+        return when (val res = gitHubApiClient.fetchJobsForRun(entity.owner, entity.repo, runId, token)) {
+            is GitHubResult.Success -> {
+                res.rateLimit?.let { persistRateLimit(it) }
+                Result.success(res.data)
+            }
+            is GitHubResult.NotModified -> Result.success(emptyList())
+            is GitHubResult.Error -> {
+                res.rateLimit?.let { persistRateLimit(it) }
+                Result.failure(IllegalStateException(res.message))
+            }
+        }
+    }
+
+    fun buildVersionSnapshot(app: TrackedAppUiModel): com.apkhub.app.domain.model.VersionSourceSnapshot {
+        val ota = if (app.hasOta) {
+            com.apkhub.app.domain.model.OtaManifest(
+                source = app.otaSource?.let { runCatching { com.apkhub.app.domain.model.OtaSource.valueOf(it) }.getOrNull() }
+                    ?: com.apkhub.app.domain.model.OtaSource.UNKNOWN,
+                versionName = app.otaVersionName,
+                versionCode = app.otaVersionCode,
+                tagName = app.otaVersionName,
+                apkUrl = app.otaApkUrl,
+                apkName = app.otaApkUrl?.substringAfterLast('/'),
+                sha256 = app.otaSha256,
+                sizeBytes = app.otaSizeBytes.takeIf { it > 0 },
+                notes = null
+            )
+        } else null
+
+        return com.apkhub.app.domain.logic.VersionSourceResolver.resolve(
+            com.apkhub.app.domain.logic.VersionSourceResolver.Inputs(
+                installedVersionName = app.installedVersionName,
+                installedVersionCode = app.installedVersionCode,
+                installedDate = null,
+                stableTag = app.latestTag,
+                stableVersionName = app.latestTag,
+                stableDate = app.latestPublishedAt,
+                stableSourceNote = app.latestTag?.let { "Тег релиза $it" },
+                ota = ota,
+                otaDate = app.otaCheckedAt.takeIf { it > 0 }?.toString(),
+                ruStoreVersionName = app.ruStoreVersionName,
+                ruStoreVersionCode = app.ruStoreVersionCode,
+                ruStoreDate = app.ruStoreCheckedAt.takeIf { it > 0 }?.toString()
+            )
         )
     }
 

@@ -20,6 +20,9 @@ import com.apkhub.app.domain.model.SelfUpdateState
 import com.apkhub.app.domain.model.TrackedAppUiModel
 import com.apkhub.app.domain.model.UpdateCheckInterval
 import com.apkhub.app.domain.model.UserSettings
+import com.apkhub.app.domain.model.VersionSourceSnapshot
+import com.apkhub.app.domain.model.WorkflowJobInfo
+import com.apkhub.app.domain.model.WorkflowRunInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -70,6 +73,12 @@ class ApkHubViewModel(
     val deviceProfile: DeviceProfile = container.deviceInfoProvider.getDeviceProfile()
 
     val apps: StateFlow<List<TrackedAppUiModel>> = repo.trackedAppsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    val hiddenApps: StateFlow<List<TrackedAppUiModel>> = repo.hiddenAppsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = emptyList()
@@ -431,9 +440,9 @@ class ApkHubViewModel(
             val result = repo.checkSelfUpdate()
             _selfUpdateState.value = result.copy(isChecking = false)
             val msg = when {
-                result.hasUpdate -> "Доступна новая версия APK HUB ${result.latestTag}"
+                result.hasUpdate -> "Доступна новая версия Phantom Release Center ${result.latestTag}"
                 !result.lastError.isNullOrBlank() -> result.lastError
-                else -> "Установлена актуальная версия APK HUB (${result.currentVersionName})"
+                else -> "Установлена актуальная версия Phantom Release Center (${result.currentVersionName})"
             }
             _events.emit(UiEvent.ShowMessage(msg))
         }
@@ -448,7 +457,7 @@ class ApkHubViewModel(
             }
             val res = repo.downloadAndInstallSelfUpdate(current)
             res.onFailure {
-                _events.emit(UiEvent.ShowMessage(it.message ?: "Ошибка обновления APK HUB"))
+                _events.emit(UiEvent.ShowMessage(it.message ?: "Ошибка обновления Phantom Release Center"))
             }
         }
     }
@@ -530,6 +539,116 @@ class ApkHubViewModel(
 
     fun getUnknownSourcesIntent() =
         container.packageInstallerController.createUnknownSourcesSettingsIntent()
+
+    // Workflow runs / jobs per app
+    private val _workflowRuns = MutableStateFlow<Map<Long, List<WorkflowRunInfo>>>(emptyMap())
+    val workflowRuns: StateFlow<Map<Long, List<WorkflowRunInfo>>> = _workflowRuns.asStateFlow()
+
+    private val _workflowJobs = MutableStateFlow<Map<Long, List<WorkflowJobInfo>>>(emptyMap())
+    val workflowJobs: StateFlow<Map<Long, List<WorkflowJobInfo>>> = _workflowJobs.asStateFlow()
+
+    private val _loadingWorkflows = MutableStateFlow(false)
+    val loadingWorkflows: StateFlow<Boolean> = _loadingWorkflows.asStateFlow()
+
+    private val _discovered = MutableStateFlow<List<RepoPreview>>(emptyList())
+    val discovered: StateFlow<List<RepoPreview>> = _discovered.asStateFlow()
+
+    private val _isDiscovering = MutableStateFlow(false)
+    val isDiscovering: StateFlow<Boolean> = _isDiscovering.asStateFlow()
+
+    fun versionSnapshotFor(app: TrackedAppUiModel): VersionSourceSnapshot = repo.buildVersionSnapshot(app)
+
+    fun loadWorkflowRuns(appId: Long) {
+        viewModelScope.launch {
+            _loadingWorkflows.value = true
+            repo.fetchWorkflowRuns(appId)
+                .onSuccess { runs -> _workflowRuns.update { it + (appId to runs) } }
+                .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось загрузить сборки")) }
+            _loadingWorkflows.value = false
+        }
+    }
+
+    fun loadWorkflowJobs(appId: Long, runId: Long) {
+        viewModelScope.launch {
+            repo.fetchWorkflowJobs(appId, runId)
+                .onSuccess { jobs -> _workflowJobs.update { it + (runId to jobs) } }
+                .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось загрузить этапы")) }
+        }
+    }
+
+    fun hideApp(appId: Long) {
+        viewModelScope.launch {
+            repo.setAppHidden(appId, true)
+            _events.emit(UiEvent.ShowMessage("Приложение скрыто"))
+        }
+    }
+
+    fun unhideApp(appId: Long) {
+        viewModelScope.launch { repo.setAppHidden(appId, false) }
+    }
+
+    fun setOtaManifestUrl(appId: Long, url: String) {
+        viewModelScope.launch {
+            repo.refreshOtaForApp(appId, url)
+                .onSuccess { _events.emit(UiEvent.ShowMessage("OTA-манифест обновлён")) }
+                .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Ошибка OTA-манифеста")) }
+        }
+    }
+
+    fun refreshOta(appId: Long) {
+        viewModelScope.launch {
+            repo.refreshOtaForApp(appId)
+                .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Ошибка OTA-манифеста")) }
+        }
+    }
+
+    fun discoverRepositories(owner: String) {
+        viewModelScope.launch {
+            _isDiscovering.value = true
+            repo.discoverRepositories(owner)
+                .onSuccess { list ->
+                    _discovered.value = list
+                    if (list.isEmpty()) _events.emit(UiEvent.ShowMessage("Новых Android-репозиториев не найдено"))
+                }
+                .onFailure {
+                    _discovered.value = emptyList()
+                    _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось получить репозитории"))
+                }
+            _isDiscovering.value = false
+        }
+    }
+
+    fun addDiscovered(preview: RepoPreview) {
+        viewModelScope.launch {
+            repo.addRepository("${preview.owner}/${preview.repo}", settings.value.defaultChannel)
+                .onSuccess {
+                    _discovered.update { list -> list.filterNot { it.owner == preview.owner && it.repo == preview.repo } }
+                    _events.emit(UiEvent.ShowMessage("Добавлено: ${preview.displayName}"))
+                }
+                .onFailure { _events.emit(UiEvent.ShowMessage(it.message ?: "Не удалось добавить репозиторий")) }
+        }
+    }
+
+    // Notification preferences
+    fun setNotifyBuildComplete(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setNotifyBuildComplete(enabled) }
+    }
+
+    fun setNotifyBuildError(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setNotifyBuildError(enabled) }
+    }
+
+    fun setNotifyNewVersion(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setNotifyNewVersion(enabled) }
+    }
+
+    fun setNotifyBuildProgress(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setNotifyBuildProgress(enabled) }
+    }
+
+    fun setDiscoveryOwner(owner: String) {
+        viewModelScope.launch { settingsStore.setDiscoveryOwner(owner) }
+    }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

@@ -74,6 +74,7 @@ fun ApkHubRoot(
     val selectedAppId by viewModel.selectedAppIdForDetail.collectAsStateWithLifecycle()
     val addRepoDialog by viewModel.addRepoDialog.collectAsStateWithLifecycle()
     val selfUpdateState by viewModel.selfUpdateState.collectAsStateWithLifecycle()
+    val isDiscovering by viewModel.isDiscovering.collectAsStateWithLifecycle()
 
     var currentDestination by rememberSaveable { mutableStateOf(MainDestination.HOME) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -93,7 +94,7 @@ fun ApkHubRoot(
                 is UiEvent.ShowMessage -> snackbarHostState.showSnackbar(event.text)
                 is UiEvent.RequestInstallPermission -> {
                     snackbarHostState.showSnackbar(
-                        "Разрешите установку неизвестных приложений для APK HUB."
+                        "Разрешите установку неизвестных приложений для Phantom Release Center."
                     )
                     onOpenInstallPermissionSettings()
                 }
@@ -224,7 +225,15 @@ fun ApkHubRoot(
                                 onImportBackup = onImportBackup,
                                 onClearApkCache = viewModel::clearApkCache,
                                 onOpenInstallPermission = onOpenInstallPermissionSettings,
-                                onRequestNotificationPermission = onRequestNotificationPermission
+                                onRequestNotificationPermission = onRequestNotificationPermission,
+                                onNotifyBuildCompleteChange = viewModel::setNotifyBuildComplete,
+                                onNotifyBuildErrorChange = viewModel::setNotifyBuildError,
+                                onNotifyNewVersionChange = viewModel::setNotifyNewVersion,
+                                onNotifyBuildProgressChange = viewModel::setNotifyBuildProgress,
+                                discoveryOwner = settings.discoveryOwner,
+                                isDiscovering = isDiscovering,
+                                onSaveDiscoveryOwner = viewModel::setDiscoveryOwner,
+                                onDiscover = viewModel::discoverRepositories
                             )
                         }
                     }
@@ -254,6 +263,12 @@ fun ApkHubRoot(
                     selectedApp.packageName?.let(viewModel::loadInstalledAppIcon)
                 }
 
+                val workflowRunsMap by viewModel.workflowRuns.collectAsStateWithLifecycle()
+                val workflowJobsMap by viewModel.workflowJobs.collectAsStateWithLifecycle()
+                val loadingWorkflows by viewModel.loadingWorkflows.collectAsStateWithLifecycle()
+                val versionSnapshot = remember(selectedApp) { viewModel.versionSnapshotFor(selectedApp) }
+                val context = androidx.compose.ui.platform.LocalContext.current
+
                 AppDetailSheet(
                     app = selectedApp,
                     releases = releases,
@@ -266,7 +281,25 @@ fun ApkHubRoot(
                     onDownloadAsset = { rel, asset ->
                         viewModel.downloadAndInstall(selectedApp.id, rel, asset)
                     },
-                    onRemoveApp = { viewModel.removeApp(selectedApp.id) }
+                    onRemoveApp = { viewModel.removeApp(selectedApp.id) },
+                    versionSnapshot = versionSnapshot,
+                    workflowRuns = workflowRunsMap[selectedApp.id].orEmpty(),
+                    workflowJobs = workflowJobsMap,
+                    loadingWorkflows = loadingWorkflows,
+                    onLoadWorkflows = { viewModel.loadWorkflowRuns(selectedApp.id) },
+                    onLoadWorkflowJobs = { runId -> viewModel.loadWorkflowJobs(selectedApp.id, runId) },
+                    onOpenUrl = { url ->
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(url)
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    },
+                    onSetOtaUrl = { url -> viewModel.setOtaManifestUrl(selectedApp.id, url) },
+                    onHideApp = { viewModel.hideApp(selectedApp.id); viewModel.closeAppDetail() }
                 )
             }
         }

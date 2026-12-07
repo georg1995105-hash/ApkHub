@@ -96,7 +96,7 @@ class BackupManager(
             }
         } catch (e: Exception) {
             Result.failure(
-                IllegalArgumentException("Файл повреждён или не является экспортом APK HUB: ${e.message}")
+                IllegalArgumentException("Файл повреждён или не является экспортом Phantom Release Center: ${e.message}")
             )
         }
     }

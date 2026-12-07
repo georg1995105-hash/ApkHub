@@ -38,6 +38,20 @@ data class TrackedAppEntity(
     val lastCheckedAt: Long = 0L,
     val lastError: String? = null,
     val isSelfApp: Boolean = false,
+    val hidden: Boolean = false,
+    val otaManifestUrl: String? = null,
+    val otaVersionName: String? = null,
+    val otaVersionCode: Long? = null,
+    val otaApkUrl: String? = null,
+    val otaSha256: String? = null,
+    val otaSizeBytes: Long = 0L,
+    val otaSource: String? = null,
+    val otaCheckedAt: Long = 0L,
+    val ruStoreVersionName: String? = null,
+    val ruStoreVersionCode: Long? = null,
+    val ruStoreCheckedAt: Long = 0L,
+    val lastBuildRunId: Long = 0L,
+    val lastBuildConclusion: String? = null,
     val addedAt: Long = System.currentTimeMillis()
 )
 
