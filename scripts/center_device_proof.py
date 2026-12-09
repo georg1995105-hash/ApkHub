@@ -74,10 +74,14 @@ try:
         for key in ('KEYCODE_DPAD_UP','KEYCODE_DPAD_LEFT','KEYCODE_DPAD_DOWN','KEYCODE_DPAD_DOWN'):
             shell('input','keyevent',key);time.sleep(.4)
         focused=[label(n) for n in nodes() if n.get('focused')=='true'];assert focused,'No D-pad focus'
-        # Move repeatedly until the navigation item is focused.
-        for key in ('KEYCODE_DPAD_UP','KEYCODE_DPAD_UP','KEYCODE_DPAD_LEFT','KEYCODE_DPAD_DOWN','KEYCODE_DPAD_DOWN','KEYCODE_DPAD_DOWN','KEYCODE_DPAD_UP','KEYCODE_DPAD_UP'):
+        # Compose puts focus on an unlabeled clickable parent and text on its child.
+        # The previous actual TV XML confirmed Downloads was focused in the rail.
+        for _ in range(12):
             ns=nodes()
-            if any(n.get('focused')=='true' and label(n)=='Приложения' for n in ns):break
+            labels={label(child) for n in ns if n.get('focused')=='true' for child in n.iter('node') if label(child)}
+            print('TV focused labels:',sorted(labels),flush=True)
+            if 'Приложения' in labels:break
+            key='KEYCODE_DPAD_UP' if labels.intersection({'Загрузки','Настройки'}) else 'KEYCODE_DPAD_DOWN' if 'Главная' in labels else 'KEYCODE_DPAD_LEFT'
             shell('input','keyevent',key);time.sleep(.45)
         else:raise AssertionError('Unable to reach Apps via D-pad')
         shell('input','keyevent','KEYCODE_DPAD_CENTER');find('Каталог GitHub-репозиториев',20,False);screenshot('tv-dpad-apps');confirm_install();open_app()
@@ -90,7 +94,7 @@ try:
         # Reinstall the very same official package without clearing app data.
         confirm_install();open_app();verify_apps();settings();click(reveal('Экспорт JSON'))
         # The Save button is the Android system document confirmation.
-        tap('Save',20);time.sleep(2)
+        tap('SAVE',20);time.sleep(2)
         files=shell('find','/sdcard','-name','apkhub-backup.json','-type','f').splitlines();assert files,'Exported JSON missing'
         raw=shell('cat',files[0]);restored=json.loads(raw);records={x['repo']:x for x in restored['apps']}
         for x in fixture['apps']:
