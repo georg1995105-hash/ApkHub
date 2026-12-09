@@ -99,7 +99,14 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setGithubToken(token: String) {
-        context.apkHubDataStore.edit { it[Keys.GITHUB_TOKEN] = token.trim() }
+        context.apkHubDataStore.edit {
+            if (it[Keys.GITHUB_TOKEN].orEmpty() != token.trim()) {
+                it.remove(Keys.RATE_LIMIT_TOTAL)
+                it.remove(Keys.RATE_LIMIT_REMAINING)
+                it.remove(Keys.RATE_LIMIT_RESET)
+            }
+            it[Keys.GITHUB_TOKEN] = token.trim()
+        }
     }
 
     suspend fun setSelfUpdateRepo(repo: String) {

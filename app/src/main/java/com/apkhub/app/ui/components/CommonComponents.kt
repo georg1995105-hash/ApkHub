@@ -148,7 +148,7 @@ fun ConnectivityAndRateLimitBanner(
         BannerBox(
             icon = Icons.Rounded.WarningAmber,
             title = "Достигнут лимит GitHub API",
-            message = "Сброс лимита примерно в $resetText. Укажите GitHub Token в Настройках для лимита 5000 запросов/час.",
+            message = "Сброс лимита примерно в $resetText. OTA-манифесты проверяются отдельно; релизы GitHub временно недоступны.",
             tint = StatusWarning,
             background = StatusWarning.copy(alpha = 0.14f),
             modifier = modifier

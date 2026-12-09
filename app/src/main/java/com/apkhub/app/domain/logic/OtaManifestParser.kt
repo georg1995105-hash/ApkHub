@@ -26,12 +26,34 @@ object OtaManifestParser {
 
     private val sha256Regex = Regex("""(?i)\b([a-f0-9]{64})\b""")
 
-    fun parse(raw: String?): OtaManifest? {
+    fun parse(raw: String?, manifestUrl: String? = null, expectedPackage: String? = null): OtaManifest? {
         if (raw.isNullOrBlank()) return null
         val root = try {
             json.parseToJsonElement(raw)
         } catch (_: Exception) {
             return null
+        }
+        // The File Pro/Передача immutable APK branch publishes an identity array.
+        if (root is JsonArray && manifestUrl != null && expectedPackage != null) {
+            val uri = runCatching { java.net.URI(manifestUrl) }.getOrNull() ?: return null
+            if (uri.scheme != "https" || uri.host != "raw.githubusercontent.com" ||
+                !uri.path.endsWith("/RELEASE_IDENTITY.json")) return null
+            val record = root.mapNotNull { it as? JsonObject }.filter {
+                it.str("package") == expectedPackage &&
+                    it.str("abi") == "universal" && it.str("signature_verified") == "true" &&
+                    it.str("debuggable") == "false"
+            }.maxByOrNull { it.long("version_code") ?: -1L } ?: return null
+            val code = record.long("version_code")?.takeIf { it > 0 } ?: return null
+            val file = record.str("file")?.takeIf {
+                it.matches(Regex("[A-Za-z0-9._-]+-vc" + code + "-universal\\.apk"))
+            } ?: return null
+            val hash = normalizeSha(record.str("sha256")) ?: return null
+            return OtaManifest(
+                source = OtaSource.BRANCH_FILE, versionName = record.str("version_name"),
+                versionCode = code, tagName = null, apkUrl = uri.resolve(file).toString(),
+                apkName = file, sha256 = hash, sizeBytes = record.long("size", "sizeBytes"),
+                notes = null
+            )
         }
         val obj = root as? JsonObject ?: return null
 

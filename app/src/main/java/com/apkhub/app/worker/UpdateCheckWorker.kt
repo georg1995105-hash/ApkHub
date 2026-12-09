@@ -24,7 +24,7 @@ class UpdateCheckWorker(
             container.notificationHelper.showUpdatesAvailableNotification(summary.updatesFound)
         }
 
-        if (settings.notifyBuildComplete || settings.notifyBuildError) {
+        if (!summary.rateLimited && (settings.notifyBuildComplete || settings.notifyBuildError)) {
             container.appRepository.notifyBuildTransitions(
                 notifyComplete = settings.notifyBuildComplete,
                 notifyError = settings.notifyBuildError,
@@ -32,10 +32,8 @@ class UpdateCheckWorker(
             )
         }
 
-        return if (summary.rateLimited) {
-            Result.retry()
-        } else {
-            Result.success()
-        }
+        // Do not repeatedly retry a server-declared rate limit. The next normal
+        // periodic check or a manual check after reset can use the API again.
+        return Result.success()
     }
 }

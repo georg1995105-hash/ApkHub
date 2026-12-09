@@ -295,7 +295,7 @@ class ApkHubViewModel(
             _isCheckingAll.value = false
             val msg = when {
                 summary.checkedCount == 0 -> "Список приложений пуст. Добавьте репозиторий GitHub."
-                summary.rateLimited -> "Достигнут лимит GitHub API. Добавьте токен в Настройках."
+                summary.rateLimited -> "Лимит GitHub API: проверка релизов неполная. OTA-манифесты обрабатываются отдельно."
                 summary.updatesFound.isNotEmpty() ->
                     "Найдено обновлений: ${summary.updatesFound.size}"
                 summary.errorsCount > 0 ->

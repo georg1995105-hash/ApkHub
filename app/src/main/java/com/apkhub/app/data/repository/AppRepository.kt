@@ -12,6 +12,7 @@ import com.apkhub.app.data.local.TrackedAppDao
 import com.apkhub.app.data.local.TrackedAppEntity
 import com.apkhub.app.data.remote.ApiErrorKind
 import com.apkhub.app.data.remote.GitHubApiClient
+import com.apkhub.app.data.remote.GitHubAssetAccess
 import com.apkhub.app.data.remote.GitHubResult
 import com.apkhub.app.data.system.ApkDownloadManager
 import com.apkhub.app.data.system.ApkMetadataVerifier
@@ -37,6 +38,7 @@ import com.apkhub.app.domain.model.SelfUpdateState
 import com.apkhub.app.domain.model.TrackedAppUiModel
 import com.apkhub.app.domain.model.VerificationOutcome
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -282,16 +284,28 @@ class AppRepository(
 
     suspend fun checkSingleAppUpdate(
         appId: Long,
-        forceIgnoreEtag: Boolean = false
+        forceIgnoreEtag: Boolean = false,
+        skipGitHub: Boolean = false
     ): TrackedAppUiModel? {
-        val refreshed = refreshGitHubRelease(appId, forceIgnoreEtag) ?: return null
+        val entity = trackedAppDao.getById(appId) ?: return null
+        val limited = skipGitHub || settingsDataStore.rateLimitFlow.first().isRateLimited
+        if (limited) {
+            trackedAppDao.update(entity.copy(lastError = "Лимит GitHub API: релизы не проверены."))
+        } else {
+            refreshGitHubRelease(appId, forceIgnoreEtag) ?: return null
+        }
         val current = trackedAppDao.getById(appId) ?: return null
         if (!current.otaManifestUrl.isNullOrBlank()) {
-            // A failed fetch keeps the last successfully checked OTA metadata.
-            refreshOtaForApp(appId)
-            return trackedAppDao.getById(appId)?.toUiModel()
+            // Public manifest files are a separate source; an API limit must never skip them.
+            val ota = refreshOtaForApp(appId)
+            if (ota.isFailure) {
+                val latest = trackedAppDao.getById(appId) ?: return null
+                trackedAppDao.update(latest.copy(lastError = listOfNotNull(
+                    latest.lastError, "OTA: ${ota.exceptionOrNull()?.message ?: "проверка не удалась"}"
+                ).joinToString(" • ")))
+            }
         }
-        return refreshed
+        return trackedAppDao.getById(appId)?.toUiModel()
     }
 
     private suspend fun refreshGitHubRelease(
@@ -374,14 +388,10 @@ class AppRepository(
         val apps = trackedAppDao.getAllOnce()
         val updatesFound = mutableListOf<TrackedAppUiModel>()
         var errors = 0
-        var rateLimited = false
+        var rateLimited = settingsDataStore.rateLimitFlow.first().isRateLimited
 
         for (app in apps) {
-            if (rateLimited) {
-                errors++
-                continue
-            }
-            val result = checkSingleAppUpdate(app.id)
+            val result = checkSingleAppUpdate(app.id, skipGitHub = rateLimited)
             if (result != null) {
                 if (result.hasUpdate) updatesFound.add(result)
                 if (!result.lastError.isNullOrBlank()) {
@@ -416,6 +426,37 @@ class AppRepository(
                 lastError = "Неверный формат репозитория для самообновления ($repoStr)."
             )
 
+        if (repoStr.equals(BuildConfig.SELF_UPDATE_REPO, ignoreCase = true) &&
+            settings.defaultChannel == ReleaseChannel.STABLE) {
+            // Our stable release exposes signed identity and checksum as public files.
+            // No API quota is needed to check this channel.
+            val root = "https://github.com/${ref.owner}/${ref.repo}/releases"
+            val raw = gitHubApiClient.fetchTextAssetResult("$root/latest/download/identity.json").getOrNull()
+            val identity = raw?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+            val version = identity?.optString("versionName").orEmpty()
+            val code = identity?.optLong("versionCode", -1L) ?: -1L
+            if (identity != null && identity.optString("packageName") == "com.apkhub.app" &&
+                identity.optString("certificateSha256") == "cc2d43572db186ebbbd12a19ad13ff495a145853529a8514f62c62b111f63389" &&
+                version.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+")) && code > 0) {
+                if (code <= BuildConfig.VERSION_CODE) {
+                    return baseState.copy(latestTag = "v$version")
+                }
+                val url = "$root/download/v$version"
+                val sums = gitHubApiClient.fetchTextAssetResult("$url/SHA256SUMS.txt").getOrNull()
+                val digest = ChecksumExtractor.extractExpectedSha256(sums, "phantom-center.apk")
+                if (digest != null) {
+                    return baseState.copy(
+                        latestTag = "v$version",
+                        latestChangelog = "$digest  phantom-center.apk",
+                        asset = ReleaseAsset(0L, "phantom-center.apk", "$url/phantom-center.apk", 0L),
+                        hasUpdate = true
+                    )
+                }
+            }
+        }
+        if (settingsDataStore.rateLimitFlow.first().isRateLimited) {
+            return baseState.copy(lastError = "Лимит GitHub API: самообновление пока не проверено.")
+        }
         val token = settings.githubToken.takeIf { it.isNotBlank() }
         val res = gitHubApiClient.fetchReleases(ref.owner, ref.repo, token)
         return when (res) {
@@ -456,12 +497,13 @@ class AppRepository(
         val entity = trackedAppDao.getById(appId)
             ?: return Result.failure(IllegalStateException("Приложение не найдено."))
 
-        val release = specificRelease ?: run {
+        val otaAsset = if (specificRelease == null && specificAsset == null) entity.otaUpdateAsset() else null
+        val release = if (otaAsset != null) null else specificRelease ?: run {
             val cached = cachedReleaseDao.getByAppId(appId).map { it.toDomain() }
             pickLatestReleaseForChannel(cached, ReleaseChannel.fromNameOrDefault(entity.channel))
         }
 
-        val asset = specificAsset ?: run {
+        val asset = otaAsset ?: specificAsset ?: run {
             if (release != null) {
                 ApkAssetSelector.selectBestApk(release.assets, deviceInfoProvider.getDeviceProfile()).recommended
             } else if (!entity.latestAssetUrl.isNullOrBlank() && !entity.latestAssetName.isNullOrBlank()) {
@@ -486,14 +528,14 @@ class AppRepository(
         }
 
         val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
-        val expectedSha256 = resolveExpectedSha256(release, asset, token)
+        val expectedSha256 = if (otaAsset != null) entity.otaSha256 else resolveExpectedSha256(release, asset, token)
 
         val taskId = downloadTaskDao.insert(
             DownloadTaskEntity(
                 appId = entity.id,
                 appName = entity.displayName,
                 repoFullName = "${entity.owner}/${entity.repo}",
-                versionTag = release?.tagName ?: entity.latestTag.orEmpty(),
+                versionTag = if (otaAsset != null) entity.otaVersionName ?: entity.otaVersionCode.toString() else release?.tagName ?: entity.latestTag.orEmpty(),
                 assetName = asset.name,
                 downloadUrl = asset.downloadUrl,
                 expectedSizeBytes = asset.sizeBytes,
@@ -1089,7 +1131,11 @@ class AppRepository(
         )
     }
 
+    private fun TrackedAppEntity.otaUpdateAsset(): ReleaseAsset? =
+        verifiedOtaUpdate(this)
+
     private fun TrackedAppEntity.toUiModel(): TrackedAppUiModel {
+        val ota = otaUpdateAsset()
         return TrackedAppUiModel(
             id = id,
             owner = owner,
@@ -1101,16 +1147,16 @@ class AppRepository(
             channel = ReleaseChannel.fromNameOrDefault(channel),
             installedVersionName = installedVersionName,
             installedVersionCode = installedVersionCode,
-            latestTag = latestTag,
+            latestTag = if (ota != null) otaVersionName ?: otaVersionCode.toString() else latestTag,
             latestReleaseName = latestReleaseName,
             latestPublishedAt = latestPublishedAt,
             latestChangelog = latestChangelog,
-            latestAssetName = latestAssetName,
-            latestAssetUrl = latestAssetUrl,
-            latestAssetSizeBytes = latestAssetSizeBytes,
-            latestAssetAbiNote = latestAssetAbiNote,
-            unsupportedFormatHint = unsupportedFormatHint,
-            hasUpdate = hasUpdate,
+            latestAssetName = ota?.name ?: latestAssetName,
+            latestAssetUrl = ota?.downloadUrl ?: latestAssetUrl,
+            latestAssetSizeBytes = ota?.sizeBytes ?: latestAssetSizeBytes,
+            latestAssetAbiNote = if (ota != null) "OTA • SHA-256" else latestAssetAbiNote,
+            unsupportedFormatHint = if (ota != null) null else unsupportedFormatHint,
+            hasUpdate = hasUpdate || ota != null,
             lastCheckedAt = lastCheckedAt,
             lastError = lastError,
             isSelfApp = isSelfApp,
@@ -1207,7 +1253,7 @@ class AppRepository(
             val rawText = gitHubApiClient.fetchTextAssetResult(url, token).getOrElse {
                 return@withLock Result.failure(it)
             }
-            val manifest = OtaManifestParser.parse(rawText)
+            val manifest = OtaManifestParser.parse(rawText, url, entity.packageName)
                 ?: return@withLock Result.failure(IllegalStateException("Не удалось разобрать OTA-манифест по ссылке."))
 
             val updatedRows = trackedAppDao.updateOtaMetadata(
@@ -1241,7 +1287,13 @@ class AppRepository(
         val token = settingsDataStore.getSettingsSnapshot().githubToken.takeIf { it.isNotBlank() }
         val apps = trackedAppDao.getAllOnce().filter { !it.hidden }
         for (app in apps) {
+            if (settingsDataStore.rateLimitFlow.first().isRateLimited) break
             val res = gitHubApiClient.fetchWorkflowRuns(app.owner, app.repo, token, perPage = 1)
+            if (res is GitHubResult.Error) {
+                res.rateLimit?.let { persistRateLimit(it) }
+                if (res.kind == ApiErrorKind.RATE_LIMITED) break
+                continue
+            }
             val success = res as? GitHubResult.Success ?: continue
             success.rateLimit?.let { persistRateLimit(it) }
             val latest = success.data.firstOrNull() ?: continue
@@ -1349,4 +1401,19 @@ class AppRepository(
     companion object {
         const val SELF_UPDATE_APP_ID = -100L
     }
+}
+
+
+/** Only a bound stable OTA with increasing Android versionCode and integrity metadata
+ * can be downloaded from the overview. The existing APK verification pipeline
+ * still checks package, SHA-256, compatibility and signer before installation.
+ */
+internal fun verifiedOtaUpdate(entity: TrackedAppEntity): ReleaseAsset? {
+    if (entity.channel != ReleaseChannel.STABLE.name || entity.otaManifestUrl.isNullOrBlank() ||
+        entity.packageName.isNullOrBlank() || entity.installedVersionCode == null ||
+        entity.otaVersionCode == null || entity.otaVersionCode <= entity.installedVersionCode ||
+        entity.otaSha256?.matches(Regex("[a-fA-F0-9]{64}")) != true) return null
+    val url = GitHubAssetAccess.secureUrl(entity.otaApkUrl.orEmpty()) ?: return null
+    val name = url.pathSegments.lastOrNull()?.takeIf { it.endsWith(".apk", ignoreCase = true) && '/' !in it && '\\' !in it } ?: return null
+    return ReleaseAsset(0L, name, url.toString(), entity.otaSizeBytes)
 }

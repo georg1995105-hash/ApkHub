@@ -85,4 +85,17 @@ class OtaManifestParserTest {
             bare?.sha256
         )
     }
+    @Test
+    fun parsesSignedDirectDownloadIdentityAndRejectsWrongPackage() {
+        val raw = """[{"package":"io.personal.filemanager","abi":"universal","signature_verified":true,
+            "debuggable":false,"version_code":63,"version_name":"0.13.15",
+            "file":"personal-file-manager-0.13.15-release-vc63-universal.apk","sha256":"${"a".repeat(64)}"}]"""
+        val link = "https://raw.githubusercontent.com/o/android-file-manager/apk-downloads/RELEASE_IDENTITY.json"
+        val result = requireNotNull(OtaManifestParser.parse(raw, link, "io.personal.filemanager"))
+        assertEquals(63L, result.versionCode)
+        assertEquals("https://raw.githubusercontent.com/o/android-file-manager/apk-downloads/personal-file-manager-0.13.15-release-vc63-universal.apk", result.apkUrl)
+        assertNull(OtaManifestParser.parse(raw, link, "wrong.package"))
+        assertNull(OtaManifestParser.parse(raw.replace("-vc63-", "-vc62-"), link, "io.personal.filemanager"))
+    }
+
 }

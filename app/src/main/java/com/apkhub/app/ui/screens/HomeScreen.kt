@@ -71,6 +71,8 @@ fun HomeScreen(
 ) {
     val updatesAvailable = remember(apps) { apps.filter { it.hasUpdate } }
     val installedCount = remember(apps) { apps.count { it.isInstalled } }
+    val incompleteCheck = !isOnline || rateLimit.isRateLimited ||
+        apps.any { !it.lastError.isNullOrBlank() || it.lastCheckedAt == 0L }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -152,6 +154,8 @@ fun HomeScreen(
                             text = when {
                                 apps.isEmpty() -> "Репозитории не добавлены"
                                 updatesAvailable.isNotEmpty() -> "Доступно обновлений: ${updatesAvailable.size}"
+                                isCheckingAll -> "Проверка обновлений…"
+                                incompleteCheck -> "Проверены не все обновления"
                                 else -> "Все приложения актуальны"
                             },
                             style = MaterialTheme.typography.titleLarge,
@@ -247,17 +251,23 @@ fun HomeScreen(
         if (apps.isNotEmpty()) item {
             SectionHeader(
                 title = "Доступные обновления",
-                subtitle = if (updatesAvailable.isEmpty()) "Новые релизы появятся здесь" else null
+                subtitle = if (updatesAvailable.isEmpty() && !incompleteCheck) "Новые релизы появятся здесь" else null
             )
         }
 
         if (apps.isNotEmpty() && updatesAvailable.isEmpty()) {
             item {
                 EmptyStateCard(
-                    icon = Icons.Rounded.CheckCircle,
-                    title = if (apps.isEmpty()) "Начните с добавления репозитория" else "Обновлений нет",
+                    icon = if (incompleteCheck || isCheckingAll) Icons.Rounded.Refresh else Icons.Rounded.CheckCircle,
+                    title = when {
+                        isCheckingAll -> "Проверяем обновления"
+                        incompleteCheck -> "Актуальность не подтверждена"
+                        else -> "Обновлений нет"
+                    },
                     message = if (apps.isEmpty()) {
                         "Добавьте любой публичный GitHub-репозиторий с Android APK — Release Center подберёт совместимую сборку."
+                    } else if (isCheckingAll || incompleteCheck) {
+                        "Показаны последние известные данные. Повторите проверку после восстановления доступа."
                     } else {
                         "Все отслеживаемые приложения соответствуют последним релизам выбранных каналов."
                     },
