@@ -47,8 +47,8 @@ def open_app():
 def settings():tap('Настройки')
 def confirm_install(previous=False):
     path='signed/predecessor.apk' if previous else APK
-    code='10101' if previous else os.environ['CODE']
-    version='1.1.1' if previous else os.environ['VERSION']
+    code=os.environ['PREVIOUS_CODE'] if previous else os.environ['CODE']
+    version=os.environ['PREVIOUS_VERSION'] if previous else os.environ['VERSION']
     assert 'Success' in adb('install','-r',path,timeout=90)
     result=shell('dumpsys','package',PKG)
     assert re.search(r'versionCode='+code+r'(?:\s|$)',result) and 'versionName='+version in result
@@ -101,7 +101,7 @@ try:
         f=OUT/'center-migration.json';f.write_text(json.dumps(fixture))
         adb('push',str(f),'/sdcard/Download/center-migration.json');shell('am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file:///sdcard/Download/center-migration.json')
         settings();click(reveal('Импорт JSON'));open_downloads_file('center-migration.json');verify_apps()
-        # Upgrade actual published 1.1.1 to the exact 1.1.2 signed APK.
+        # Upgrade the exact published predecessor to the exact candidate APK.
         confirm_install();assert uid()==old_uid;open_app()
         # A freshly imported, unchecked catalog must never claim all apps current.
         find('Проверены не все обновления',30);screenshot('incomplete-status')
@@ -128,7 +128,7 @@ try:
             if 'otaManifestUrl' in x: assert records[x['repo']]['otaManifestUrl']==x['otaManifestUrl']
         assert restored['settings']['selfUpdateRepo']==fixture['settings']['selfUpdateRepo'] and restored['settings']['themeMode']=='GRAPHITE'
         assert 'githubToken' not in raw; (OUT/'migration-roundtrip.json').write_text(json.dumps(restored,ensure_ascii=False,indent=2));screenshot('after-export')
-    print('PASS exact signed APK, '+DEVICE+'; first-install/launch, '+('remote navigation' if DEVICE=='tv' else 'legacy JSON import, real 1.1.1 to 1.1.2 update, honest unchecked status and export roundtrip'))
+    print('PASS exact signed APK, '+DEVICE+'; first-install/launch, '+('remote navigation' if DEVICE=='tv' else 'legacy JSON import, real signed upgrade, honest unchecked status and export roundtrip'))
 finally:
     try:screenshot('final');(OUT/'window.xml').write_text(shell('cat','/sdcard/center-window.xml'))
     except Exception:pass

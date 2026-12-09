@@ -3,7 +3,7 @@ set -euo pipefail
 if [[ "$1" == source ]]; then
   git merge-base --is-ancestor "$CANDIDATE_SOURCE" HEAD
   while IFS= read -r f; do
-    case "$f" in .github/workflows/center-acceptance.yml|scripts/center_device_proof.py|scripts/verify_center_candidate.sh) ;; *) echo "Unexpected application/source change: $f"; exit 1 ;; esac
+    case "$f" in .github/workflows/center-acceptance.yml|scripts/center_device_proof.py|scripts/verify_center_candidate.sh|scripts/center_release_identity.py|scripts/test_center_release_identity.py) ;; *) echo "Unexpected application/source change: $f"; exit 1 ;; esac
   done < <(git diff --name-only "$CANDIDATE_SOURCE" HEAD)
   gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN" | jq -e --arg source "$CANDIDATE_SOURCE" '.conclusion=="success" and .head_sha==$source and .head_branch=="main" and .event=="workflow_dispatch" and .path==".github/workflows/signed-apk.yml"'
 else

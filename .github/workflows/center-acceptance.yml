@@ -2,6 +2,22 @@ name: Phantom Center signed acceptance and release
 on:
   workflow_dispatch:
     inputs:
+      candidate_run:
+        description: Successful signed APK candidate Actions run ID
+        required: true
+        type: string
+      baseline_tag:
+        description: Optional older stable for verification only (empty uses latest)
+        type: string
+        default: ''
+      release_notes:
+        description: Required when publishing stable
+        type: string
+        default: ''
+      prepare_only:
+        description: Verify signed candidate and baseline without starting emulators (never publishes)
+        type: boolean
+        default: false
       publish:
         description: Publish stable only after all device gates succeed
         type: boolean
@@ -15,16 +31,96 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CANDIDATE_RUN: '48258074964'
-  CANDIDATE_SOURCE: 573d4b8e4c708cc04886149e2b2c10555aee3d9f
+  CANDIDATE_RUN: ${{ inputs.candidate_run }}
   CERT: cc2d43572db186ebbbd12a19ad13ff495a145853529a8514f62c62b111f63389
-  VERSION: '1.1.2'
-  CODE: '10102'
-  ARTIFACT: phantom-center-signed-48258074964
 
 jobs:
-  device:
+  prepare:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      source: ${{ steps.identity.outputs.source }}
+      version: ${{ steps.identity.outputs.version }}
+      code: ${{ steps.identity.outputs.code }}
+      baseline: ${{ steps.identity.outputs.baseline }}
+      previous_version: ${{ steps.identity.outputs.previous_version }}
+      previous_code: ${{ steps.identity.outputs.previous_code }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact successful signing run and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_RUN" =~ ^[1-9][0-9]*$ ]]
+          CANDIDATE_SOURCE=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN" --jq '.head_sha')
+          [[ "$CANDIDATE_SOURCE" =~ ^[a-f0-9]{40}$ ]]
+          export CANDIDATE_SOURCE
+          bash scripts/verify_center_candidate.sh source
+          printf 'CANDIDATE_SOURCE=%s\n' "$CANDIDATE_SOURCE" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: phantom-center-signed-${{ inputs.candidate_run }}
+          run-id: ${{ inputs.candidate_run }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: signed
+      - name: Verify signed candidate and actual stable predecessor
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_OVERRIDE: ${{ inputs.baseline_tag }}
+          PUBLISH: ${{ inputs.publish }}
+          PREPARE_ONLY: ${{ inputs.prepare_only }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          python3 scripts/test_center_release_identity.py
+          read -r VERSION CODE < <(python3 scripts/center_release_identity.py candidate signed/identity.json)
+          export VERSION CODE
+          bash scripts/verify_center_candidate.sh apk
+          if [[ "$PUBLISH" == true ]]; then
+            test "$PREPARE_ONLY" = false
+            test -n "$RELEASE_NOTES"
+            test -z "$BASELINE_OVERRIDE"
+          fi
+          ref=latest
+          if [[ -n "$BASELINE_OVERRIDE" ]]; then
+            [[ "$BASELINE_OVERRIDE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            ref="tags/$BASELINE_OVERRIDE"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/$ref" > baseline.json
+          read -r BASELINE_TAG DIGEST SIZE < <(python3 scripts/center_release_identity.py release baseline.json)
+          gh release download "$BASELINE_TAG" --repo "$GITHUB_REPOSITORY" --pattern phantom-center.apk --output signed/predecessor.apk
+          test "$(stat -c %s signed/predecessor.apk)" = "$SIZE"
+          printf '%s  signed/predecessor.apk\n' "$DIGEST" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --print-certs signed/predecessor.apk | grep -Fx "Signer #1 certificate SHA-256 digest: $CERT"
+          "$tools/aapt2" dump badging signed/predecessor.apk > predecessor.badging
+          read -r PREVIOUS_VERSION PREVIOUS_CODE < <(python3 scripts/center_release_identity.py predecessor predecessor.badging)
+          test "$BASELINE_TAG" = "v$PREVIOUS_VERSION"
+          printf '%s  predecessor.apk\n' "$DIGEST" > signed/predecessor.sha256
+          printf 'source=%s\nversion=%s\ncode=%s\nbaseline=%s\nprevious_version=%s\nprevious_code=%s\n' "$CANDIDATE_SOURCE" "$VERSION" "$CODE" "$BASELINE_TAG" "$PREVIOUS_VERSION" "$PREVIOUS_CODE" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: checked-center-candidate
+          path: signed/
+          if-no-files-found: error
+          retention-days: 7
+
+  device:
+    needs: prepare
+    env:
+      CANDIDATE_SOURCE: ${{ needs.prepare.outputs.source }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CODE: ${{ needs.prepare.outputs.code }}
+      PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous_version }}
+      PREVIOUS_CODE: ${{ needs.prepare.outputs.previous_code }}
+    if: github.ref == 'refs/heads/main' && inputs.prepare_only == false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -39,22 +135,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify test-only changes and exact successful signing run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/verify_center_candidate.sh source
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: ${{ env.ARTIFACT }}
-          run-id: ${{ env.CANDIDATE_RUN }}
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
+          name: checked-center-candidate
           path: signed
-      - name: Verify exact signed APK and published predecessor
+      - name: Verify exact signed APK and predecessor
         run: |
           bash scripts/verify_center_candidate.sh apk
-          curl --fail --location --retry 3 --max-time 90 "https://github.com/$GITHUB_REPOSITORY/releases/download/v1.1.1/phantom-center.apk" -o signed/predecessor.apk
-          printf '%s  %s\n' ab71fdaec3cbbc07e9f5704a2d4a0adeb09d6b668e00fad86fd376cffee350fc signed/predecessor.apk | sha256sum --strict -c -
+          (cd signed && sha256sum --strict -c predecessor.sha256)
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs signed/predecessor.apk | grep -Fx "Signer #1 certificate SHA-256 digest: $CERT"
       - name: Prepare Android 17 compatible command-line tools and KVM
         run: |
@@ -88,8 +176,14 @@ jobs:
           if-no-files-found: warn
 
   publish:
-    if: github.ref == 'refs/heads/main' && inputs.publish == true
-    needs: device
+    if: github.ref == 'refs/heads/main' && inputs.publish == true && inputs.prepare_only == false
+    needs: [prepare, device]
+    env:
+      CANDIDATE_SOURCE: ${{ needs.prepare.outputs.source }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      CODE: ${{ needs.prepare.outputs.code }}
+      BASELINE_TAG: ${{ needs.prepare.outputs.baseline }}
+      PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous_version }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -106,30 +200,26 @@ jobs:
         run: bash scripts/verify_center_candidate.sh source
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: ${{ env.ARTIFACT }}
-          run-id: ${{ env.CANDIDATE_RUN }}
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
+          name: checked-center-candidate
           path: signed
       - name: Verify package and pinned signer again
         run: bash scripts/verify_center_candidate.sh apk
       - name: Publish verified stable GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')" = v1.1.1
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')" = "$BASELINE_TAG"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Refusing to overwrite an existing release"
             exit 1
           fi
           digest=$(sha256sum signed/phantom-center.apk | cut -d' ' -f1)
-          cat > "$RUNNER_TEMP/notes.md" <<EOF
-          Phantom Center $VERSION — стабильное обновление.
-
-          Исправлена проверка при лимите GitHub API: неполный результат обозначен явно, OTA-манифесты проверяются отдельно, сокращены повторные запросы. Стабильное самообновление использует опубликованные метаданные и контрольную сумму. Проверено обновление 1.1.1 поверх без удаления данных.
-
+          printf '%s\n\n' "$RELEASE_NOTES" > "$RUNNER_TEMP/notes.md"
+          cat >> "$RUNNER_TEMP/notes.md" <<EOF
+          Проверена установка поверх $PREVIOUS_VERSION без потери данных.
           SHA-256 (phantom-center.apk): $digest
           Сертификат: $CERT
           Исходники: $CANDIDATE_SOURCE
