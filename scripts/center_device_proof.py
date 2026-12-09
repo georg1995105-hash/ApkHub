@@ -95,8 +95,20 @@ try:
         confirm_install();open_app();verify_apps();settings();click(reveal('Экспорт JSON'))
         # The Save button is the Android system document confirmation.
         tap('SAVE',20);time.sleep(2)
-        files=shell('find','/sdcard','-name','apkhub-backup.json','-type','f').splitlines();assert files,'Exported JSON missing'
-        raw=shell('cat',files[0]);restored=json.loads(raw);records={x['repo']:x for x in restored['apps']}
+        # /sdcard is a symlink; find does not descend it by default.
+        export='/sdcard/Download/apkhub-backup.json'
+        deadline=time.monotonic()+25
+        while True:
+            try:
+                raw=shell('cat',export)
+                restored=json.loads(raw)
+                break
+            except (subprocess.CalledProcessError,json.JSONDecodeError):
+                if time.monotonic()>=deadline:
+                    print(shell('ls','-la','/sdcard/Download'),flush=True)
+                    raise
+                time.sleep(1)
+        records={x['repo']:x for x in restored['apps']}
         for x in fixture['apps']:
             assert x['repo'] in records and records[x['repo']]['displayName']==x['displayName']
             assert records[x['repo']]['channel']==x['channel']
