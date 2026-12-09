@@ -11,16 +11,16 @@ permissions:
   actions: read
   contents: read
 concurrency:
-  group: phantom-center-first-stable
+  group: phantom-center-stable-acceptance
   cancel-in-progress: false
 
 env:
-  CANDIDATE_RUN: '47802648407'
-  CANDIDATE_SOURCE: b354085d1ad310eac77b8a3521d9fc764f0956e4
+  CANDIDATE_RUN: '48258074964'
+  CANDIDATE_SOURCE: 573d4b8e4c708cc04886149e2b2c10555aee3d9f
   CERT: cc2d43572db186ebbbd12a19ad13ff495a145853529a8514f62c62b111f63389
-  VERSION: '1.1.1'
-  CODE: '10101'
-  ARTIFACT: phantom-center-signed-47802648407
+  VERSION: '1.1.2'
+  CODE: '10102'
+  ARTIFACT: phantom-center-signed-48258074964
 
 jobs:
   device:
@@ -50,8 +50,12 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           path: signed
-      - name: Verify exact signed APK
-        run: bash scripts/verify_center_candidate.sh apk
+      - name: Verify exact signed APK and published predecessor
+        run: |
+          bash scripts/verify_center_candidate.sh apk
+          curl --fail --location --retry 3 --max-time 90 "https://github.com/$GITHUB_REPOSITORY/releases/download/v1.1.1/phantom-center.apk" -o signed/predecessor.apk
+          printf '%s  %s\n' ab71fdaec3cbbc07e9f5704a2d4a0adeb09d6b668e00fad86fd376cffee350fc signed/predecessor.apk | sha256sum --strict -c -
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs signed/predecessor.apk | grep -Fx "Signer #1 certificate SHA-256 digest: $CERT"
       - name: Prepare Android 17 compatible command-line tools and KVM
         run: |
           set -euo pipefail
@@ -109,18 +113,22 @@ jobs:
           path: signed
       - name: Verify package and pinned signer again
         run: bash scripts/verify_center_candidate.sh apk
-      - name: Publish first official stable GitHub release
+      - name: Publish verified stable GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq 'length')" = 0
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')" = v1.1.1
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Refusing to overwrite an existing release"
+            exit 1
+          fi
           digest=$(sha256sum signed/phantom-center.apk | cut -d' ' -f1)
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          Phantom Center $VERSION — первый стабильный выпуск.
+          Phantom Center $VERSION — стабильное обновление.
 
-          Исправлены привязка OTA, определение версий и релизов, сохранение настроек, статусы GitHub Actions и импорт резервных копий. Подписанный APK: com.apkhub.app. Старая debug-версия — отдельный пакет; сначала экспортируйте JSON, установите подписанную версию и импортируйте данные. Не удаляйте debug до проверки.
+          Исправлена проверка при лимите GitHub API: неполный результат обозначен явно, OTA-манифесты проверяются отдельно, сокращены повторные запросы. Стабильное самообновление использует опубликованные метаданные и контрольную сумму. Проверено обновление 1.1.1 поверх без удаления данных.
 
           SHA-256 (phantom-center.apk): $digest
           Сертификат: $CERT

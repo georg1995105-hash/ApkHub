@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """UI acceptance of the exact signed release on disposable Android emulators."""
-import json, pathlib, re, subprocess, sys, time, xml.etree.ElementTree as ET
+import json, os, pathlib, re, subprocess, sys, time, xml.etree.ElementTree as ET
 PKG='com.apkhub.app'
 APK='signed/phantom-center.apk'
 DEVICE=sys.argv[1]
@@ -45,10 +45,19 @@ def reveal(text):
 def open_app():
     shell('am','force-stop',PKG);shell('am','start','-W','-n',PKG+'/.MainActivity');find('Phantom Center',40)
 def settings():tap('Настройки')
-def confirm_install():
-    assert 'Success' in adb('install','-r',APK,timeout=90)
+def confirm_install(previous=False):
+    path='signed/predecessor.apk' if previous else APK
+    code='10101' if previous else os.environ['CODE']
+    version='1.1.1' if previous else os.environ['VERSION']
+    assert 'Success' in adb('install','-r',path,timeout=90)
     result=shell('dumpsys','package',PKG)
-    assert re.search(r'versionCode=10101(?:\s|$)',result) and 'versionName=1.1.1' in result
+    assert re.search(r'versionCode='+code+r'(?:\s|$)',result) and 'versionName='+version in result
+
+def uid():
+    raw=shell('pm','list','packages','-U',PKG)
+    match=re.search(r'uid:(\d+)',raw)
+    assert match,raw
+    return match.group(1)
 
 def open_downloads_file(name):
     # DocumentsUI may start at Recent, or at the existing Downloads directory.
@@ -67,8 +76,9 @@ def verify_apps():
     tap('Приложения');find('Migration Phantom',30);reveal('Migration Files');screenshot('imported-apps')
 
 try:
-    confirm_install();shell('pm','grant',PKG,'android.permission.POST_NOTIFICATIONS');open_app();screenshot('initial-home')
+    confirm_install(previous=True);old_uid=uid();shell('pm','grant',PKG,'android.permission.POST_NOTIFICATIONS');open_app();screenshot('initial-home')
     if DEVICE=='tv':
+        confirm_install();assert uid()==old_uid;open_app()
         find('Android TV',20,False)
         # Android TV must actually move focus via the remote, not touch input.
         for key in ('KEYCODE_DPAD_UP','KEYCODE_DPAD_LEFT','KEYCODE_DPAD_DOWN','KEYCODE_DPAD_DOWN'):
@@ -91,8 +101,11 @@ try:
         f=OUT/'center-migration.json';f.write_text(json.dumps(fixture))
         adb('push',str(f),'/sdcard/Download/center-migration.json');shell('am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file:///sdcard/Download/center-migration.json')
         settings();click(reveal('Импорт JSON'));open_downloads_file('center-migration.json');verify_apps()
-        # Reinstall the very same official package without clearing app data.
-        confirm_install();open_app();verify_apps();settings();click(reveal('Экспорт JSON'))
+        # Upgrade actual published 1.1.1 to the exact 1.1.2 signed APK.
+        confirm_install();assert uid()==old_uid;open_app()
+        # A freshly imported, unchecked catalog must never claim all apps current.
+        find('Проверены не все обновления',30);screenshot('incomplete-status')
+        verify_apps();settings();click(reveal('Экспорт JSON'))
         # The Save button is the Android system document confirmation.
         tap('SAVE',20);time.sleep(2)
         # /sdcard is a symlink; find does not descend it by default.
@@ -115,7 +128,7 @@ try:
             if 'otaManifestUrl' in x: assert records[x['repo']]['otaManifestUrl']==x['otaManifestUrl']
         assert restored['settings']['selfUpdateRepo']==fixture['settings']['selfUpdateRepo'] and restored['settings']['themeMode']=='GRAPHITE'
         assert 'githubToken' not in raw; (OUT/'migration-roundtrip.json').write_text(json.dumps(restored,ensure_ascii=False,indent=2));screenshot('after-export')
-    print('PASS exact signed APK, '+DEVICE+'; first-install/launch, '+('remote navigation' if DEVICE=='tv' else 'legacy JSON import, same-signed replacement and export roundtrip'))
+    print('PASS exact signed APK, '+DEVICE+'; first-install/launch, '+('remote navigation' if DEVICE=='tv' else 'legacy JSON import, real 1.1.1 to 1.1.2 update, honest unchecked status and export roundtrip'))
 finally:
     try:screenshot('final');(OUT/'window.xml').write_text(shell('cat','/sdcard/center-window.xml'))
     except Exception:pass
