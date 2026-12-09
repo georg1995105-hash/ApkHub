@@ -1,0 +1,132 @@
+name: Phantom Center signed acceptance and release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish stable only after all device gates succeed
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: phantom-center-first-stable
+  cancel-in-progress: false
+
+env:
+  CANDIDATE_RUN: '47802648407'
+  CANDIDATE_SOURCE: b354085d1ad310eac77b8a3521d9fc764f0956e4
+  CERT: cc2d43572db186ebbbd12a19ad13ff495a145853529a8514f62c62b111f63389
+  VERSION: '1.1.1'
+  CODE: '10101'
+  ARTIFACT: phantom-center-signed-47802648407
+
+jobs:
+  device:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {device: phone, api: '37.0', target: google_apis, arch: x86_64, profile: pixel_6, ram: 4096M, gpu: software}
+          - {device: tablet, api: '37.0', target: google_apis, arch: x86_64, profile: pixel_c, ram: 4096M, gpu: software}
+          - {device: tv, api: '36', target: google-tv, arch: x86, profile: tv_1080p, ram: 3072M, gpu: swiftshader}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify test-only changes and exact successful signing run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify_center_candidate.sh source
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ env.ARTIFACT }}
+          run-id: ${{ env.CANDIDATE_RUN }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: signed
+      - name: Verify exact signed APK
+        run: bash scripts/verify_center_candidate.sh apk
+      - name: Prepare Android 17 compatible command-line tools and KVM
+        run: |
+          set -euo pipefail
+          tool_root="$ANDROID_HOME/cmdline-tools"
+          "$tool_root/latest/bin/sdkmanager" --install 'cmdline-tools;22.0'
+          if [ "$(readlink -f "$tool_root/latest")" != "$(readlink -f "$tool_root/22.0")" ]; then
+            mv "$tool_root/latest" "$RUNNER_TEMP/cmdline-tools-before-proof"
+            ln -s 22.0 "$tool_root/latest"
+          fi
+          printf '%s\n' "$tool_root/latest/bin" >> "$GITHUB_PATH"
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Device acceptance of exact release APK
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          ram-size: ${{ matrix.ram }}
+          disk-size: 6144M
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: python3 scripts/center_device_proof.py '${{ matrix.device }}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: center-proof-${{ matrix.device }}
+          path: center-proof/
+          if-no-files-found: warn
+
+  publish:
+    if: github.ref == 'refs/heads/main' && inputs.publish == true
+    needs: device
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authenticate exact signed candidate source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify_center_candidate.sh source
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ env.ARTIFACT }}
+          run-id: ${{ env.CANDIDATE_RUN }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: signed
+      - name: Verify package and pinned signer again
+        run: bash scripts/verify_center_candidate.sh apk
+      - name: Publish first official stable GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq 'length')" = 0
+          digest=$(sha256sum signed/phantom-center.apk | cut -d' ' -f1)
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          Phantom Center $VERSION — первый стабильный выпуск.
+
+          Исправлены привязка OTA, определение версий и релизов, сохранение настроек, статусы GitHub Actions и импорт резервных копий. Подписанный APK: com.apkhub.app. Старая debug-версия — отдельный пакет; сначала экспортируйте JSON, установите подписанную версию и импортируйте данные. Не удаляйте debug до проверки.
+
+          SHA-256 (phantom-center.apk): $digest
+          Сертификат: $CERT
+          Исходники: $CANDIDATE_SOURCE
+          Проверка: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          EOF
+          gh release create "$tag" signed/phantom-center.apk signed/SHA256SUMS.txt signed/identity.json signed/certificate-sha256.txt --target "$CANDIDATE_SOURCE" --title "Phantom Center $VERSION" --notes-file "$RUNNER_TEMP/notes.md" --latest
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e --arg tag "$tag" --arg dig "sha256:$digest" '.tag_name==$tag and (.draft|not) and (.prerelease|not) and ([.assets[]|select(.name|endswith(".apk"))]|length==1) and any(.assets[]; .name=="phantom-center.apk" and .digest==$dig)'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')" = "$CANDIDATE_SOURCE"
