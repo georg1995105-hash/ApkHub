@@ -43,27 +43,27 @@
    ```
    Готовый APK появится в `app/build/outputs/apk/`.
 
-## Что требует проверки в Android Studio и на реальном устройстве
+## Стабильный канал
 
-22 ноября 2026 года в GitHub Actions успешно завершились `testDebugUnitTest`, `assembleDebug` и загрузка тестового APK: [Android CI run #44965023460](https://github.com/georg1995105-hash/ApkHub/actions/runs/44965023460). **Это подтверждает сборку и модульные тесты, но не испытания на устройстве.**
+- [Скачать актуальный стабильный APK](https://github.com/georg1995105-hash/ApkHub/releases/latest/download/phantom-center.apk).
+- [Последний стабильный релиз](https://github.com/georg1995105-hash/ApkHub/releases/latest) · [SHA-256](https://github.com/georg1995105-hash/ApkHub/releases/latest/download/SHA256SUMS.txt) · [идентификация сборки](https://github.com/georg1995105-hash/ApkHub/releases/latest/download/identity.json).
+- Источник кода — `main`; источники опубликованного APK соответствуют тегу релиза, а не неподвижной версии ветки. Стабильный пакет — `com.apkhub.app`, debug — отдельный `com.apkhub.app.debug`; переход с debug выполняется через экспорт/импорт JSON, не удаляя исходное приложение до проверки данных.
 
-Перед пользовательским релизом ещё требуется проверить:
-- Работу `PackageInstaller.Session` и `InstallResultReceiver` на реальных устройствах с Android 8–16 (включая сценарии подтверждения пользователем, отмены, конфликта подписи и обновления самого Phantom Center).
-- Навигацию пультом (D-Pad) на эмуляторе или реальном Android TV.
-- Поведение `WorkManager` в Doze Mode и выдачу разрешения `POST_NOTIFICATIONS` на Android 13+.
-- Конфигурацию `signingConfigs` для production release-сборки (`keystore`).
+На 10.12.2026 стабильный выпуск — [1.1.2](https://github.com/georg1995105-hash/ApkHub/releases/tag/v1.1.2), versionCode 10102.
+В [приёмке #48259187385](https://github.com/georg1995105-hash/ApkHub/actions/runs/48259187385) успешно завершились проверки точного подписанного APK:
+обновление с 1.1.1 на Android 17 (телефон/планшет), перенос данных и JSON, Android TV 36 и навигация пультом.
+Задание автоматической публикации тогда завершилось HTTP 403; официальный release и метаданные доступны.
+[Запуск #48434143299](https://github.com/georg1995105-hash/ApkHub/actions/runs/48434143299) уже проверил подготовку кандидата
+и предшественника, но не запускал устройства или публикацию. Испытания на физических устройствах не подтверждены.
 
+## Выпуск и восстановление
 
-## Integration and release gates
+1. `android-ci.yml` проверяет исходники и debug APK; тестовая сборка не является пользовательским релизом.
+2. `signed-apk.yml` запускается только для `main`: тесты, сборка, отдельное защищённое подписание, проверка пакета/версии/подписи и SHA-256.
+3. `center-acceptance.yml` принимает ID успешного запуска подписи. Проверяет кандидата и фактический стабильный предшественник, затем запускает Android 17 (телефон/планшет) и TV 36. Только `publish=true` после всех успешных проверок публикует новый релиз; `prepare_only=true` не публикует и не запускает устройства.
+4. При конфликте версии или подписи остановиться. Не удалять приложение и не менять постоянный ключ. Не заменять существующие байты опубликованного релиза. Для восстановления использовать сохранённую подписанную сборку и резервную копию JSON; обратная установка меньшего versionCode поверх более новой версии не поддерживается.
+5. [Защищённая подпись и первоначальный перенос данных](docs/release-signing.md). Офлайн-копия ключа должна храниться отдельно от GitHub.
 
-The GitHub Actions workflow successfully built and uploaded a **debug-only, test-only** APK on 2026-11-22. It does not
-publish a release or claim device validation. It uses a Gradle 8.9 toolchain
-installation on the runner because the source archive has no `gradle-wrapper.jar`.
-
-Before public use, verify installs on Android 8–16 and TV, including background
-installer confirmation, cross-signature updates, uninstalled packages, process
-death, canceled installation, and recovery. Release signing must use a stable
-protected keystore; `assembleRelease` alone is not a deployable signed release.
-
-The Android `QUERY_ALL_PACKAGES` permission needs review before any store
-publication; GitHub-only distribution still needs a clear privacy rationale.
+Сценарии фоновых обновлений в Doze, разрешение уведомлений, реальные физические устройства и подтверждение
+системного PackageInstaller в разных версиях Android требуют дополнительной проверки. Разрешение
+`QUERY_ALL_PACKAGES` требует отдельной оценки перед публикацией в магазине.
