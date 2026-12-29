@@ -12,6 +12,9 @@ class CenterReleaseIdentityTest(unittest.TestCase):
     def test_release(self):
         x=dict(tag_name="v1.1.1",draft=False,prerelease=False,assets=[dict(name="phantom-center.apk",digest="sha256:"+"a"*64,size=100)])
         self.assertEqual(release_identity(x),("v1.1.1","a"*64,100))
+        for size in (1,1_999_999_999,2_000_000_000):
+            self.assertEqual(release_identity(dict(x,assets=[dict(x["assets"][0],size=size)]))[2],size)
+        with self.assertRaises(ValueError): release_identity(dict(x,assets=[dict(x["assets"][0],size=2_000_000_001)]))
         for patch in (dict(tag_name="v1.1.1-beta"),dict(prerelease=True),dict(draft=True),dict(assets=[]),dict(assets=x["assets"]*2)):
             y=copy.deepcopy(x);y.update(patch)
             with self.assertRaises(ValueError):release_identity(y)

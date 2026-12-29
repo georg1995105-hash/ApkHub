@@ -25,7 +25,7 @@ def release_identity(data):
     if len(assets)!=1:
         raise ValueError("Expected one predecessor APK")
     digest=assets[0].get("digest");size=assets[0].get("size")
-    if not isinstance(digest,str) or not re.fullmatch(r"sha256:[0-9a-f]{64}",digest) or type(size) is not int or not 0<size<=128*1024*1024:
+    if not isinstance(digest,str) or not re.fullmatch(r"sha256:[0-9a-f]{64}",digest) or type(size) is not int or not 0<size<=2_000_000_000:
         raise ValueError("Invalid predecessor digest or size")
     return tag,digest[7:],size
 def badging(text):
